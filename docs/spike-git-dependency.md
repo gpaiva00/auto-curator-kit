@@ -48,3 +48,35 @@ Feito numa cópia clonada do kit em `$TMPDIR`, sem alterar a branch do kit. Prot
 - Doctor com as variáveis preenchidas. Fora de escopo, e não há `.env` a usar.
 - Testes do kit (`bun run test`) e o typecheck do próprio kit nesta branch. Esta branch só adiciona este documento; nenhum código foi alterado.
 - O protótipo (B) ficou fora do kit: a cópia em `$TMPDIR` foi apagada ao final do spike.
+
+## K2b: instalação por tarball (`bun add file:`)
+
+Protótipo B refeito numa cópia clonada de `chore/baseline` em `$TMPDIR` (a da K2 tinha sido apagada). Mesmo build: `bun build` + `.d.ts` via tsc + `package.json` sem `private` e sem `workspaces`. Empacotado com `bun pm pack`: `auto-curator-kit-0.2.0-spike.tgz`, 3,36 MB empacotado, 12,30 MB descompactado.
+
+- **Install com `bun add file:<.tgz>`: funcionou.** 38 pacotes instalados. Pacote contém `dist/`, `profiles/`, `templates/`, `scripts/`.
+- **Import com bun 1.3.13: falhou.** `error: No such built-in module: node:sqlite`. O kit usa `node:sqlite` (DatabaseSync). Bun 1.3.13 não tem esse módulo embutido. Achado novo, não coberto na K2.
+- **Import com node v26.0.0: funcionou.** `run` e `buildRuntime` são funções. Ou seja, o pacote roda sob node, não sob bun.
+- **Typecheck do consumidor** (`types: ["node"]`, `@types/node@22`, `typescript@5`):
+  - `skipLibCheck: false`: 8 erros, todos `Cannot find module '@auto-curator/contracts' | engine | telegram` nos `.d.ts` do pacote. Mesmo resultado da K2.
+  - `skipLibCheck: true`: passa, 0 erros.
+- **Doctor com node**, `TEMPLATES_DIR` apontando para o `templates/` instalado: roda até o fim, com 6 problemas, todos de variável de ambiente (chaves de API, Telegram, Buffer, mídia). Mesmo resultado da K2. Nenhum `.env` lido; env passado foi só `TEMPLATES_DIR`. Sem `TEMPLATES_DIR`, o `REPO_ROOT` continua errado (confirmado na K2, não repetido aqui).
+
+**Diagnóstico do git e do bun:**
+
+- `git --version`: `git version 2.54.0 (Apple Git-157)`.
+- `bun add git+file://<repo mínimo>`: falha com `no commit matching "" found ... (but repository exists)`. Mesmo erro da K2: o bun não instala git+file neste ambiente, nem para um repositório de um arquivo.
+- `npm install git+file://<repo mínimo>`: funciona (`found 0 vulnerabilities`). O git está bom; o problema é do bun 1.3.13.
+
+**Recomendação de canal de instalação:**
+
+1. **Tarball (`bun add file:` ou `npm install <.tgz>`) como canal de teste local: funciona para instalação.** Não exige git no install. Mas o consumidor com bun não roda o kit, por causa do `node:sqlite`. O consumidor precisa rodar o kit sob node >= 22.5, ou o kit precisa trocar `node:sqlite` por algo que o bun aceite. Decisão para o dono.
+2. **Git (`git+file://` ou `github:`) não serve com bun neste ambiente.** Serve com npm, e o caso A ainda falha por `workspace:*`. Com o pacote único (B), o git com npm funcionaria, mas não foi testado com o tgz commitado no repo.
+3. **Recomendo tarball** para a K3 e a K6, com `bun pm pack` ou `npm pack` gerado pelo `release`, desde que o consumidor rode sob node. A instalação via tag git fica em aberto até o bun resolver `git+file` ou o dono aceitar usar npm no consumidor.
+
+**Não verificado nesta etapa:**
+
+- Typecheck de `node` com o `tsconfig` do próprio consumidor (usei um tsconfig mínimo de teste).
+- Bun 1.3.13 com `github:` ou `git+https://`. Não testado.
+- Versões de bun diferentes da 1.3.13.
+- Doctor com as variáveis preenchidas. Fora de escopo, e não há `.env` a usar.
+- Testes do kit e o typecheck da branch `chore/baseline`. Esta etapa não alterou código do kit.
