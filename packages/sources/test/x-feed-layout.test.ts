@@ -21,6 +21,9 @@ interface FakeEl {
   querySelector(sel: string): FakeEl | null;
   querySelectorAll(sel: string): FakeEl[];
   closest(sel: string): FakeEl | null;
+  cloneNode(deep?: boolean): FakeEl;
+  remove(): void;
+  replaceWith(node: FakeEl): void;
   get innerText(): string;
   get textContent(): string;
 }
@@ -91,6 +94,24 @@ function makeEl(tagName: string, attrs: Record<string, string>, text: string, pa
       walk(el);
       return out;
     },
+    cloneNode: (deep = false) => {
+      const copy = makeEl(el.tagName, { ...el.attrs }, el.text, el.parent);
+      if (deep) for (const c of el.children) {
+        const child = c.cloneNode(true);
+        child.parent = copy;
+        copy.children.push(child);
+      }
+      return copy;
+    },
+    remove: () => {
+      if (el.parent) el.parent.children = el.parent.children.filter((c) => c !== el);
+    },
+    replaceWith: (node) => {
+      if (!el.parent) return;
+      const i = el.parent.children.indexOf(el);
+      if (i >= 0) el.parent.children[i] = node;
+      node.parent = el.parent;
+    },
   };
   return el;
 }
@@ -127,6 +148,7 @@ const runScript = (html: string) => {
     document: {
       querySelectorAll: (sel: string) => body.querySelectorAll(sel),
       body: { innerText: body.innerText },
+      createTextNode: (t: string) => makeEl("#text", {}, t, null),
     },
     location: { href: "https://x.com/home" },
     BigInt, Date, Number, String, RegExp, Array,
@@ -194,7 +216,44 @@ const OLD_LAYOUT = `<!DOCTYPE html><html><body>
   </article>
 </body></html>`;
 
+/** Texto rico: vários spans, link, menção, hashtag e emoji como img[alt], mais botão "mostrar mais". */
+const RICH_TEXT_LAYOUT = `<!DOCTYPE html><html><body>
+  <article>
+    <div data-post-avatar>
+      <div dir="auto">Diana Fictícia</div>
+      <a href="/dianaficticia">@dianaficticia</a>
+    </div>
+    <div dir="auto" lang="pt">
+      <span>Abertura da notícia fictícia que continua </span>
+      <a href="https://t.co/exemplo">https://t.co/exemplo</a>
+      <span> com menção </span>
+      <a href="/amigo">@amigo</a>
+      <span> e hashtag </span>
+      <a href="/hashtag/noticias">#Noticias</a>
+      <span> mais um pedaço longo que o leitor precisa ver inteiro </span>
+      <img alt="🎉" src="https://pbs.twimg.com/media/emoji.png">
+      <span> e o fim do texto </span>
+      <button>Mostrar mais</button>
+    </div>
+    <a href="/dianaficticia/status/1898765432101234569">2h</a>
+    <div data-engagement-action="like"><button aria-label="99 Likes. Like">99</button></div>
+  </article>
+</body></html>`;
+
 describe("X_SNAPSHOT_SCRIPT sobre HTML de amostra (script real)", () => {
+  it("texto completo: lê todos os spans, link, menção, hashtag e emoji; exclui 'mostrar mais'", () => {
+    const snap = runScript(RICH_TEXT_LAYOUT);
+    expect(snap.articles).toHaveLength(1);
+    const text = snap.articles[0]!.text;
+    expect(text).toMatch(/Abertura da notícia fictícia/);
+    expect(text).toMatch(/https:\/\/t\.co\/exemplo/);
+    expect(text).toMatch(/@amigo/);
+    expect(text).toMatch(/#Noticias/);
+    expect(text).toMatch(/🎉/);
+    expect(text).toMatch(/e o fim do texto/);
+    expect(text).not.toMatch(/Mostrar mais/i);
+  });
+
   it("layout novo: lê article sem data-testid, autor, link, texto, curtidas e mídia", () => {
     const snap = runScript(NEW_LAYOUT);
     expect(snap.articles).toHaveLength(2);

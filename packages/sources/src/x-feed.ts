@@ -75,27 +75,49 @@ export const X_SNAPSHOT_SCRIPT = `(() => {
     return (timeEl && timeEl.closest("a")) || links[0] || null;
   };
 
-  // Autor: novo layout = bloco [data-post-avatar], nome no primeiro div[dir=auto], @ no href do primeiro a[href^="/"].
+  // Autor: no layout novo o bloco [data-post-avatar] é só um placeholder vazio; o nome e o @ ficam
+  // no container irmão: primeiro div[dir=auto], @ no href do primeiro a[href^="/"] que não seja status.
   const findAuthor = (art) => {
     const av = first(art, "[data-post-avatar]");
-    const name = txt(first(av || art, "div[dir=auto]"));
-    const handleLink = all(av || art, 'a[href^="/"]').find((a) => {
+    // sobe do avatar até um ancestral que tenha links de perfil; cai no article inteiro
+    let scope = av;
+    while (scope && !all(scope, 'a[href^="/"]').some((a) => !attr(a, "href").includes("/status/"))) scope = scope.parent;
+    const root = scope || art;
+    const handleLink = all(root, 'a[href^="/"]').find((a) => {
       const h = attr(a, "href");
-      return h !== "/" && !h.includes("/status/");
+      return h !== "/" && !h.includes("/status/") && !h.includes("/compose/");
     });
     const fromHref = attr(handleLink, "href").replace(/^\\//, "").split(/[/?#]/)[0];
+    const nameEl = all(root, "div[dir=auto]").find((d) => txt(d) && !/^https?:/.test(txt(d)));
+    const name = txt(nameEl);
     if (fromHref) return (name ? name + "\\n" : "") + "@" + fromHref;
     return txt(first(art, '[data-testid="User-Name"]')) || name;
   };
 
-  // Texto: novo layout = div[dir=auto][lang] (primeiro span); antigo = [data-testid="tweetText"].
+  // Texto: novo layout = div[dir=auto][lang] INTEIRO (vários spans, links, menções, hashtags, emojis);
+  // antigo = [data-testid="tweetText"]. Emojis podem vir como img[alt], então são convertidos em texto.
+  // O botão "mostrar mais"/"show more" não faz parte do texto do post e é excluído.
+  const readText = (el) => {
+    if (!el) return "";
+    const clone = el.cloneNode ? el.cloneNode(true) : null;
+    const root = clone || el;
+    if (root.querySelectorAll) {
+      for (const b of [...root.querySelectorAll("button")]) {
+        const label = txt(b);
+        if (/^(mostrar mais|show more|ver mais|see more|more)$/i.test(label) && b.remove) b.remove();
+      }
+      // emojis renderizados como imagem: preserva o alt no lugar da imagem
+      for (const im of [...root.querySelectorAll("img[alt]")]) {
+        const alt = attr(im, "alt");
+        if (alt && im.replaceWith) im.replaceWith(document.createTextNode(alt));
+      }
+    }
+    return txt(root);
+  };
   const findText = (art) => {
     const lang = first(art, "div[dir=auto][lang]");
-    if (lang) {
-      const span = first(lang, "span");
-      return txt(span || lang);
-    }
-    return txt(first(art, '[data-testid="tweetText"]'));
+    if (lang) return readText(lang);
+    return readText(first(art, '[data-testid="tweetText"]'));
   };
 
   // Curtidas: novo layout = [data-engagement-action="like"] button[aria-label] ou span; antigo = data-testid.
