@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi, type Mock } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +21,9 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => rm(dir, { recursive: true, force: true }));
 
-const spyLogger = (): Logger & { warn: ReturnType<typeof vi.fn> } => ({ ...silentLogger, warn: vi.fn() });
+// vitest 5 tipa vi.fn() como Mock<Procedure>, que não satisfaz a assinatura de Logger.warn;
+// declara o tipo da função diretamente (o mock continua sendo vi.fn() em runtime).
+const spyLogger = (): Logger & { warn: ((...a: unknown[]) => void) & Mock } => ({ ...silentLogger, warn: vi.fn() });
 function ctx(profile = makeProfile(), logger: Logger = silentLogger): PrepareContext {
   return { profile, profileDir: dir, outDir: path.join(dir, `out-${n++}`), logger };
 }
