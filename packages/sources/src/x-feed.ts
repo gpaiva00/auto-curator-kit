@@ -45,22 +45,83 @@ export interface XSnapshot {
 /** A plain string on purpose: functions get "__name" helpers injected by tsx/esbuild that do not exist inside the page. */
 export const X_SNAPSHOT_SCRIPT = `(() => {
   const txt = (el) => ((el && (el.innerText || el.textContent)) || "").trim();
-  const articles = [...document.querySelectorAll('article[data-testid="tweet"]')].map((art) => {
-    const timeEl = art.querySelector("time");
-    const link = timeEl ? timeEl.closest("a") : art.querySelector('a[href*="/status/"]');
-    return {
-      href: link ? link.getAttribute("href") || "" : "",
-      userName: txt(art.querySelector('[data-testid="User-Name"]')),
-      text: txt(art.querySelector('[data-testid="tweetText"]')),
-      time: timeEl ? timeEl.getAttribute("datetime") || "" : "",
-      context: txt(art.querySelector('[data-testid="socialContext"]')),
-      likes: txt(art.querySelector('[data-testid="like"], [data-testid="unlike"]')),
-      replyingTo: /^(replying to|em resposta a)/i.test(txt(art.querySelector('div[dir="ltr"] > span'))) || /(replying to|em resposta a)\\s+@/i.test(txt(art).slice(0, 200)),
-      promoted: /(?:^|\\n)(ad|an[uú]ncio|promovido|promoted)\\s*$/i.test(txt(art)),
-      images: [...art.querySelectorAll('[data-testid="tweetPhoto"] img')].map((i) => i.getAttribute("src") || "").filter(Boolean),
-      video: !!art.querySelector('[data-testid="videoPlayer"], [data-testid="videoComponent"]'),
-    };
-  });
+
+  // Tenta o layout antigo primeiro (seletores data-testid). Se nada cair, usa seletores do layout novo.
+  const articlesOld = [...document.querySelectorAll('article[data-testid="tweet"]')];
+  const articlesNew = [].slice.call(document.querySelectorAll('article')).filter((art) => !art.getAttribute('data-testid'));
+
+  const articles = articlesOld.length
+    ? articlesOld
+    : (() => {
+        /** Novo layout X (28/11): article sem data-testid; link em a[href*="/status/<id>"], tambem /photo/1 e /analytics;
+         * sem time; atributos data-post-avatar e data-engagement-action. */
+        const els = articlesNew;
+        return els.map((art) => {
+          // link do post: prioriza a[href*="/status/"], depois a[href*="/photo/"], depois a[href*="/analytics"]
+          const linkEl = art.querySelector('a[href*="/status/"]') || art.querySelector('a[href*="/photo/"]') || art.querySelector('a[href*="/analytics"]') || art.querySelector('a');
+          const href = linkEl ? (linkEl.getAttribute("href") || "") : "";
+
+          // autor: tenta data-post-avatar ou o texto do link / nome display
+          const authorEl = art.querySelector('[data-post-avatar]') || linkEl || art.querySelector('a[href*="/status/"]');
+          const userName = authorEl ? ((authorEl.innerText || authorEl.textContent || "").trim()) : "";
+
+          // texto do post: tenta o container principal de texto (div com role="text" ou o primeiro parágrafo significativo)
+          const textCandidates = art.querySelectorAll('div[role="text"] span, .css-1l4w6btn, .markup--hBase .span, .publicationContent');
+          let text = "";
+          for (const cand of textCandidates) {
+            const t = (cand.innerText || cand.textContent || "").trim();
+            if (t && t.length > 5) { text = t; break; }
+          }
+          // fallback: qualquer texto não-vazio dentro do article, excluindo links e atributos
+          if (!text) {
+            const allTxt = (art.innerText || art.textContent || "").trim();
+            const lines = allTxt.split("\n").filter((l) => l.trim() && !l.trim().startsWith("http") && !l.trim().startsWith("@") && l.trim().length > 3);
+            text = lines[0] || "";
+          }
+
+          // data/hora: no layout novo não há time; tenta atributos de data ou o texto do link
+          const timeEl = art.querySelector('time') || art.querySelector('[data-time]');
+          const time = timeEl ? (timeEl.getAttribute("datetime") || timeEl.innerText || "") : "";
+
+          // contexto/comentário: tenta data-engagement-action ou o texto ao lado de curtidas
+          const contextEl = art.querySelector('[data-engagement-action]') || art.querySelector('span[dir="ltr"]');
+          const context = contextEl ? ((contextEl.innerText || contextEl.textContent || "").trim()) : "";
+
+          // curtidas: tenta data-engagement-count ou o texto ao lado do ícone de like
+          const likesEl = art.querySelector('[data-engagement-count]') || art.querySelector('[aria-label*="curtida"]') || art.querySelector('span[role="button"][aria-label*="like"]');
+          const likesRaw = likesEl ? (likesEl.innerText || likesEl.textContent || "").trim() : "";
+          const likes = likesRaw ? parseCount(likesRaw) : 0;
+
+          // mídia: imagens com src de pbs.twimg ou data-src; vídeo pelo presence de videoPlayer novo ou tag video
+          const imgEls = [...art.querySelectorAll('img')].filter((i) => /^https?:\/\//.test((i.getAttribute("src") || i.getAttribute("data-src") || "")));
+          const images = imgEls.map((i) => {
+            const src = i.getAttribute("src") || i.getAttribute("data-src") || "";
+            return /pbs\.twimg\.com/.test(src) ? src : "";
+          }).filter(Boolean);
+
+          const video = !!(art.querySelector('[data-testid="videoPlayer"]') || art.querySelector('[data-testid="videoComponent"]') || art.querySelector('video') || art.querySelector('[aria-label*="video"]'));
+
+          // promovido: verifica ad/anúncio no texto ou atributo data-promoted
+          const promoted = /(?:^|\n)(ad|an[uú]ncio|promovido|promoted)\s*$/i.test((art.innerText || art.textContent || "") || "") ||
+            art.getAttribute("data-promoted") === "true";
+
+          // resposta: verifica se há menção @ no início do texto ou botão de resposta visível
+          const replyingTo = /^\s*@\w/.test(text) || art.querySelector('[aria-label*="responder"]') !== null;
+
+          return {
+            href,
+            userName,
+            text,
+            time,
+            context,
+            likes,
+            promoted,
+            images,
+            video,
+          };
+        });
+      })();
+
   return {
     finalUrl: location.href,
     bodyTextStart: ((document.body && document.body.innerText) || "").slice(0, 600),
@@ -68,7 +129,7 @@ export const X_SNAPSHOT_SCRIPT = `(() => {
   };
 })()`;
 
-export const X_READY_SELECTOR = 'article[data-testid="tweet"]';
+export const X_READY_SELECTOR = 'article[data-testid="tweet"], article:not([data-testid])';
 
 const LOGIN_RE = /\/i\/flow\/login|\/login\b|\/account\/access/i;
 const THROTTLE_RE = /(rate limit|something went wrong|algo deu errado|try again later|tente novamente mais tarde|verify to continue|confirm you('| a)re human)/i;
