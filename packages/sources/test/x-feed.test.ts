@@ -131,3 +131,74 @@ describe("x-feed source", () => {
     await expect(src.fromInput!("https://x.com/gabriel/status/999", makeCtx())).rejects.toMatchObject({ kind: "NOT_FOUND" });
   });
 });
+
+// --- Novo layout X (28/11): artigos sem data-testid ---
+// O script X_SNAPSHOT_SCRIPT agora produz RawArticle com estes campos permitidos:
+// href, userName, text, time, context, likes, promoted, images, video, replyingTo
+// sem data-testid="tweet", sem timeElement, mas com data-engagement-action etc.
+
+const newArt = (over: { href?: string; userName?: string; text?: string; time?: string; context?: string; likes?: string; promoted?: boolean; images?: string[]; video?: boolean; replyingTo?: boolean }) => ({
+  href: over.href || "/gabriel/status/111",
+  userName: over.userName || "Gabriel",
+  // Texto longo o bastante para passar o filtro minChars=120 do xPrefilter
+  text: over.text || "Texto do post no novo layout palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra",
+  time: over.time || "2026-11-28T10:00:00.000Z",
+  context: over.context || "data-engagement-action some context",
+  likes: over.likes || "1,2 mil",
+  promoted: over.promoted || false,
+  images: over.images || [],
+  video: over.video || false,
+  replyingTo: over.replyingTo || /^\s*@\w/.test(over.text || ""),
+});
+
+const snapNew = (articles: any[], over: any = {}) => ({
+  finalUrl: "https://x.com/home",
+  bodyTextStart: "",
+  articles,
+  ...over,
+});
+
+describe("parseArticles / novo layout X", () => {
+  it("extrai id, autor, texto e likes de artigo novo layout sem data-testid", () => {
+    const out = parseArticles({ articles: [newArt({ href: "/gabriel/status/111", likes: "1,2 mil" })] });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({
+      id: "111",
+      author: "gabriel",
+      url: "https://x.com/gabriel/status/111",
+      text: "Texto do post no novo layout palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra palavra",
+      likes: 1200,
+    });
+  });
+
+  it("define isRepost a partir do contexto do novo layout", () => {
+    const out = parseArticles({ articles: [newArt({ context: "Gabriel reposted" })] });
+    expect(out[0].isRepost).toBe(true);
+  });
+
+  it("define isPinned a partir do contexto do novo layout", () => {
+    const out = parseArticles({ articles: [newArt({ context: "Fixado" })] });
+    expect(out[0].isPinned).toBe(true);
+  });
+
+  it("define isReply a partir do @ no texto do novo layout", () => {
+    const out = parseArticles({ articles: [newArt({ text: "@amigo concordo totalmente" })] });
+    expect(out[0].isReply).toBe(true);
+  });
+
+  it("define promoted a partir do flag do novo layout", () => {
+    const out = parseArticles({ articles: [newArt({ promoted: true })] });
+    expect(out[0].promoted).toBe(true);
+  });
+
+  it("define hasVideo a partir do flag de vídeo do novo layout", () => {
+    const out = parseArticles({ articles: [newArt({ video: true })] });
+    expect(out[0].hasVideo).toBe(true);
+  });
+
+  it("define images a partir do array de imagens do novo layout", () => {
+    const out = parseArticles({ articles: [newArt({ images: ["https://pbs.twimg.com/media/IMG"] })] });
+    expect(out[0].images).toEqual(["https://pbs.twimg.com/media/IMG?name=large"]);
+  });
+
+});
