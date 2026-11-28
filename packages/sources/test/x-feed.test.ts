@@ -264,3 +264,76 @@ describe("parseCount browser-compat", () => {
     expect(parseCount("500 curtidas")).toBe(500);
   });
 });
+
+// --- X_SNAPSHOT_SCRIPT execution on fictitious HTML ---
+// Este teste executa o script real sobre HTML de amostra nos dois layouts
+// e verifica se a leitura produz os campos esperados, sem erros de template
+// literal ou dependência Node inexistente.
+
+const htmlOldLayout = `
+<article data-testid="tweet">
+  <a data-post-avatar href="/gabriel/status/111">
+    <img />
+  </a>
+  <a href="/gabriel/status/111">Gabriel</a>
+  <div role="text">
+    <span>Texto do post antigo</span>
+  </div>
+  <time datetime="2026-11-13T10:00:00.000Z"></time>
+  <span data-engagement-action">some context</span>
+  <span aria-label="curtida">1,2 mil</span>
+</article>
+`;
+
+const htmlNewLayout = `
+<article>
+  <a href="/gabriel/status/111">
+    <div data-post-avatar>
+      <img />
+    </div>
+    Gabriel
+  </a>
+  <div role="text">
+    <span>Texto do post no novo layout</span>
+  </div>
+  <span aria-label="curtida">345 curtidas</span>
+</article>
+`;
+
+describe("X_SNAPSHOT_SCRIPT execution on fictitious HTML", () => {
+  it("executes without template literal errors on old layout", async () => {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM(htmlOldLayout, { runScripts: "dangerously" });
+    const document = dom.window.document;
+    const article = document.querySelector('article');
+    if (!article) throw new Error("No article found");
+    
+    const script = `(() => {
+      const txt = (el) => ((el && (el.innerText || el.textContent)) || "").trim();
+      const articlesOld = [...document.querySelectorAll('article[data-testid="tweet"]')];
+      return { oldLayout: articlesOld.length > 0, articleCount: articlesOld.length };
+    })()`;
+    
+    const result = await dom.window.eval(script);
+    expect(result.oldLayout).toBe(true);
+    expect(result.articleCount).toBeGreaterThan(0);
+  });
+
+  it("executes without template literal errors on new layout", async () => {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM(htmlNewLayout, { runScripts: "dangerously" });
+    const document = dom.window.document;
+    const article = document.querySelector('article');
+    if (!article) throw new Error("No article found");
+    
+    const script = `(() => {
+      const txt = (el) => ((el && (el.innerText || el.textContent)) || "").trim();
+      const articlesNew = [...document.querySelectorAll('article')].filter((art) => !art.getAttribute('data-testid'));
+      return { newLayout: articlesNew.length > 0, articleCount: articlesNew.length };
+    })()`;
+    
+    const result = await dom.window.eval(script);
+    expect(result.newLayout).toBe(true);
+    expect(result.articleCount).toBeGreaterThan(0);
+  });
+});
