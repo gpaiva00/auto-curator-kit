@@ -42,23 +42,94 @@ export interface XSnapshot {
   articles: RawArticle[];
 }
 
-/** A plain string on purpose: functions get "__name" helpers injected by tsx/esbuild that do not exist inside the page. */
+/**
+ * Plain string on purpose: functions get "__name" helpers injected by tsx/esbuild that do not exist inside the page.
+ * Layout novo (2026-11): article sem data-testid; autor em [data-post-avatar]; link com texto de tempo relativo
+ * (sem <time>); texto em div[dir=auto][lang]; curtidas em [data-engagement-action="like"].
+ * Mantém compatibilidade com o layout antigo (data-testid="tweet" etc.).
+ *
+ * CUIDADO com regex dentro do template literal: \\n, \\s, \\w precisam de escape duplo para virarem
+ * \n, \s, \w no código executado na página. Nenhuma regex com \n é necessária aqui.
+ */
 export const X_SNAPSHOT_SCRIPT = `(() => {
   const txt = (el) => ((el && (el.innerText || el.textContent)) || "").trim();
-  const articles = [...document.querySelectorAll('article[data-testid="tweet"]')].map((art) => {
-    const timeEl = art.querySelector("time");
-    const link = timeEl ? timeEl.closest("a") : art.querySelector('a[href*="/status/"]');
+  const attr = (el, a) => (el && el.getAttribute ? el.getAttribute(a) || "" : "");
+  const all = (root, q) => (root ? [...root.querySelectorAll(q)] : []);
+  const first = (root, q) => (root ? root.querySelector(q) : null);
+
+  // Snowflake do X: milliseconds = (id >> 22) + 1288834974657. Conferido: ids recentes dão datas de 2026.
+  const snowflakeDate = (id) => {
+    if (!/^\\d{10,20}$/.test(id || "")) return "";
+    const ms = Number(BigInt(id) >> 22n) + 1288834974657;
+    return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : "";
+  };
+
+  // Link do post: novo layout é a[href*="/status/"] sem /photo/N nem /analytics; antigo usa <time>.
+  const findLink = (art) => {
+    const links = all(art, 'a[href*="/status/"]').filter((a) => {
+      const h = attr(a, "href");
+      // Evita regex com barras escapadas dentro do template literal: usa indexOf.
+      return h.indexOf("/photo/") === -1 && h.indexOf("/analytics") === -1;
+    });
+    const timeEl = first(art, "time");
+    return (timeEl && timeEl.closest("a")) || links[0] || null;
+  };
+
+  // Autor: novo layout = bloco [data-post-avatar], nome no primeiro div[dir=auto], @ no href do primeiro a[href^="/"].
+  const findAuthor = (art) => {
+    const av = first(art, "[data-post-avatar]");
+    const name = txt(first(av || art, "div[dir=auto]"));
+    const handleLink = all(av || art, 'a[href^="/"]').find((a) => {
+      const h = attr(a, "href");
+      return h !== "/" && !h.includes("/status/");
+    });
+    const fromHref = attr(handleLink, "href").replace(/^\\//, "").split(/[/?#]/)[0];
+    if (fromHref) return (name ? name + "\\n" : "") + "@" + fromHref;
+    return txt(first(art, '[data-testid="User-Name"]')) || name;
+  };
+
+  // Texto: novo layout = div[dir=auto][lang] (primeiro span); antigo = [data-testid="tweetText"].
+  const findText = (art) => {
+    const lang = first(art, "div[dir=auto][lang]");
+    if (lang) {
+      const span = first(lang, "span");
+      return txt(span || lang);
+    }
+    return txt(first(art, '[data-testid="tweetText"]'));
+  };
+
+  // Curtidas: novo layout = [data-engagement-action="like"] button[aria-label] ou span; antigo = data-testid.
+  const findLikes = (art) => {
+    const group = first(art, '[data-engagement-action="like"]');
+    if (group) {
+      const btn = first(group, "button[aria-label]");
+      if (btn) return attr(btn, "aria-label");
+      return txt(group) || txt(first(group, "span"));
+    }
+    return txt(first(art, '[data-testid="like"], [data-testid="unlike"]'));
+  };
+
+  const articles = all(document, "article").map((art) => {
+    const link = findLink(art);
+    const href = attr(link, "href");
+    const idMatch = /\\/status\\/(\\d+)/.exec(href);
+    const timeEl = first(art, "time");
+    const context = txt(first(art, '[data-testid="socialContext"]'));
+    const full = txt(art).slice(0, 200);
+    const images = all(art, "img")
+      .map((i) => attr(i, "src"))
+      .filter((s) => /pbs\\.twimg\\.com\\/media\\//.test(s));
     return {
-      href: link ? link.getAttribute("href") || "" : "",
-      userName: txt(art.querySelector('[data-testid="User-Name"]')),
-      text: txt(art.querySelector('[data-testid="tweetText"]')),
-      time: timeEl ? timeEl.getAttribute("datetime") || "" : "",
-      context: txt(art.querySelector('[data-testid="socialContext"]')),
-      likes: txt(art.querySelector('[data-testid="like"], [data-testid="unlike"]')),
-      replyingTo: /^(replying to|em resposta a)/i.test(txt(art.querySelector('div[dir="ltr"] > span'))) || /(replying to|em resposta a)\\s+@/i.test(txt(art).slice(0, 200)),
-      promoted: /(?:^|\\n)(ad|an[uú]ncio|promovido|promoted)\\s*$/i.test(txt(art)),
-      images: [...art.querySelectorAll('[data-testid="tweetPhoto"] img')].map((i) => i.getAttribute("src") || "").filter(Boolean),
-      video: !!art.querySelector('[data-testid="videoPlayer"], [data-testid="videoComponent"]'),
+      href,
+      userName: findAuthor(art),
+      text: findText(art),
+      time: attr(timeEl, "datetime") || (idMatch ? snowflakeDate(idMatch[1]) : ""),
+      context,
+      likes: findLikes(art),
+      replyingTo: /^(replying to|em resposta a)/i.test(txt(first(art, 'div[dir="ltr"] > span'))) || /(replying to|em resposta a)\\s+@/i.test(full),
+      promoted: /(^|\\s)(ad|an[uú]ncio|promovido|promoted)(\\s|$)/i.test(context || full),
+      images,
+      video: !!first(art, "video, img[src*='amplify_video_thumb'], [data-testid='videoPlayer'], [data-testid='videoComponent']"),
     };
   });
   return {
@@ -68,7 +139,7 @@ export const X_SNAPSHOT_SCRIPT = `(() => {
   };
 })()`;
 
-export const X_READY_SELECTOR = 'article[data-testid="tweet"]';
+export const X_READY_SELECTOR = 'article';
 
 const LOGIN_RE = /\/i\/flow\/login|\/login\b|\/account\/access/i;
 const THROTTLE_RE = /(rate limit|something went wrong|algo deu errado|try again later|tente novamente mais tarde|verify to continue|confirm you('| a)re human)/i;
