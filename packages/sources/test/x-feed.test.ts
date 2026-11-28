@@ -1,3 +1,5 @@
+
+
 import { silentLogger } from "@auto-curator/contracts";
 import { describe, expect, it } from "vitest";
 import { BrowserError } from "../src/browser/cdp.js";
@@ -201,4 +203,64 @@ describe("parseArticles / novo layout X", () => {
     expect(out[0].images).toEqual(["https://pbs.twimg.com/media/IMG?name=large"]);
   });
 
+});
+
+// --- parseArticles / layout antigo (com data-testid) ---
+describe("parseArticles / layout antigo (com data-testid)", () => {
+  const oldArt = (over: Partial<RawArticle>): RawArticle => ({
+    href: over.href || "/gabriel/status/111",
+    userName: over.userName || "Gabriel\n@gabriel",
+    text: over.text || "Texto do post antigo",
+    time: over.time || "2026-11-13T10:00:00.000Z",
+    context: over.context || "",
+    likes: over.likes || "1,2 mil",
+    promoted: over.promoted || false,
+    images: over.images || [],
+    video: over.video || false,
+    replyingTo: over.replyingTo || false,
+  });
+
+  it("extracts id, author, text and likes from old layout with data-testid", () => {
+    const out = parseArticles({ articles: [oldArt({ likes: "1,2 mil" })] });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({
+      id: "111",
+      author: "gabriel",
+      url: "https://x.com/gabriel/status/111",
+      text: "Texto do post antigo",
+      likes: 1200,
+    });
+  });
+
+  it("defines isRepost from old layout context", () => {
+    const out = parseArticles({ articles: [oldArt({ context: "Gabriel reposted" })] });
+    expect(out[0].isRepost).toBe(true);
+  });
+
+  it("defines isPinned from old layout context", () => {
+    const out = parseArticles({ articles: [oldArt({ context: "Fixado" })] });
+    expect(out[0].isPinned).toBe(true);
+  });
+
+  it("defines isReply from @ in old layout text", () => {
+    const out = parseArticles({ articles: [oldArt({ text: "@amigo concordo totalmente" })] });
+    expect(out[0].isReply).toBe(true);
+  });
+});
+
+// --- parseCount browser-compat ---
+describe("parseCount browser-compat", () => {
+  it("handle pt-BR and en formats", () => {
+    expect(parseCount("1,2 mil")).toBe(1200);
+    expect(parseCount("3.4K")).toBe(3400);
+    expect(parseCount("1.234")).toBe(1234);
+    expect(parseCount("2 mi")).toBe(2_000_000);
+    expect(parseCount("")).toBe(0);
+  });
+
+  it("works with simple numbers", () => {
+    expect(parseCount("250")).toBe(250);
+    expect(parseCount("1.500")).toBe(1500);
+    expect(parseCount("500 curtidas")).toBe(500);
+  });
 });

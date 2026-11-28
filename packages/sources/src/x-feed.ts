@@ -44,6 +44,22 @@ export interface XSnapshot {
 
 /** A plain string on purpose: functions get "__name" helpers injected by tsx/esbuild that do not exist inside the page. */
 export const X_SNAPSHOT_SCRIPT = `(() => {
+  // Browser-compatible parseCount: "1,2 mil" -> 1200, "3.4K" -> 3400, "1.234" -> 1234, "250" -> 250
+  const parseCount = (raw) => {
+    if (!raw) return 0;
+    const m = /([\d.,]+)\s*(k|mil|m|mi|milh\S*)?/i.exec(raw.trim());
+    if (!m) return 0;
+    const unit = (m[2] ?? "").toLowerCase();
+    let num = m[1]!;
+    if (!unit && /^\d{1,3}(\.\d{3})+$/.test(num)) num = num.replace(/\./g, "");
+    else num = num.replace(",", ".");
+    const n = parseFloat(num);
+    if (!Number.isFinite(n)) return 0;
+    if (unit === "k" || unit === "mil") return Math.round(n * 1_000);
+    if (unit === "m" || unit === "mi" || unit.startsWith("milh")) return Math.round(n * 1_000_000);
+    return Math.round(n);
+  };
+
   const txt = (el) => ((el && (el.innerText || el.textContent)) || "").trim();
 
   // Tenta o layout antigo primeiro (seletores data-testid). Se nada cair, usa seletores do layout novo.
@@ -53,7 +69,7 @@ export const X_SNAPSHOT_SCRIPT = `(() => {
   const articles = articlesOld.length
     ? articlesOld
     : (() => {
-        /** Novo layout X (28/11): article sem data-testid; link em a[href*="/status/<id>"], tambem /photo/1 e /analytics;
+        /** Novo layout X: article sem data-testid; link em a[href*="/status/<id>"], tambem /photo/1 e /analytics;
          * sem time; atributos data-post-avatar e data-engagement-action. */
         const els = articlesNew;
         return els.map((art) => {
@@ -65,8 +81,8 @@ export const X_SNAPSHOT_SCRIPT = `(() => {
           const authorEl = art.querySelector('[data-post-avatar]') || linkEl || art.querySelector('a[href*="/status/"]');
           const userName = authorEl ? ((authorEl.innerText || authorEl.textContent || "").trim()) : "";
 
-          // texto do post: tenta o container principal de texto (div com role="text" ou o primeiro parágrafo significativo)
-          const textCandidates = art.querySelectorAll('div[role="text"] span, .css-1l4w6btn, .markup--hBase .span, .publicationContent');
+          // texto do post: tenta o container principal de texto (div com role="text" ou seletores do layout novo)
+          const textCandidates = art.querySelectorAll('div[role="text"] span, .css-1l4w6btn, .markup--hBase .span, .publicationContent, [data-text-legacy]');
           let text = "";
           for (const cand of textCandidates) {
             const t = (cand.innerText || cand.textContent || "").trim();
