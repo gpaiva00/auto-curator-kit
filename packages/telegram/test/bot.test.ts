@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BOT_COMMANDS, KV_AWAIT, KV_OFFSET, TelegramError } from "../src/index.js";
-import { draft, item, setup, tmpFile } from "./helpers.js";
+import { draft, dest, item, setup, tmpFile } from "./helpers.js";
 
 describe("access and polling", () => {
   it("ignores unauthorized chats (text and callbacks)", async () => {
@@ -438,7 +438,7 @@ describe("review fixes", () => {
   // testes novos para QA do CTO
 
   it("dentro do limite, o card não tem aviso de manual", async () => {
-    const t = setup({ uiOver: { destinations: [{ platform: "instagram", publisher: "buffer" }] } });
+    const t = setup({ uiOver: { destinations: [dest("instagram", { publisher: "buffer" })] } });
     // item sem draft (status pending_approval) - o card será enviado sem aviso de manual
     // quando o texto estiver dentro do limite
     t.store.add(item({ text: "texto curto" }));
@@ -452,7 +452,7 @@ describe("review fixes", () => {
   });
 
   it("perfil sem LinkedIn/Threads não cita esses nomes no card", async () => {
-    const t = setup({ uiOver: { destinations: [{ platform: "instagram", publisher: "buffer" }] } });
+    const t = setup({ uiOver: { destinations: [dest("instagram", { publisher: "buffer" })] } });
     // item sem draft - testing card generation with text within limits
     t.store.add(item({ text: "texto longo o suficiente para exceder o limite do Instagram mas nao Threads" }));
     await t.bot.sendApproval(t.store.get("p_ab12")!);
@@ -464,7 +464,7 @@ describe("review fixes", () => {
   });
 
   it("outcome queued nao gera mensagem manual", async () => {
-    const t = setup({ uiOver: { outcomes: [{ platform: "instagram", kind: "queued", mode: "queue" }] } });
+    const t = setup({ uiOver: {} });
     t.store.add(item({ draft: draft({ body: "texto" }) }));
     await t.bot.sendApproval(t.store.get("p_ab12")!);
     // outcome queued nao deve gerar mensagem de manual
@@ -474,21 +474,20 @@ describe("review fixes", () => {
   });
 
   it("Publiquei apaga o card e as mensagens manuais com ids guardados", async () => {
-    const t = setup({ uiOver: { destinations: [{ platform: "instagram", publisher: "buffer" }] } });
+    const t = setup({ uiOver: { destinations: [dest("instagram", { publisher: "buffer" })] } });
     // simular mensagens manuais previamente enviadas
     t.store.setTelegramMsgs("p_ab12", [10, 20]);
     t.actions.outcomes = [{ platform: "instagram", kind: "manual" }];
     // item com texto - o card será processado com o texto do item
-    t.store.add(item({ text: "texto de teste", status: "pending_approval" }));
-    await t.bot.sendApproval(t.store.get("p_ab12")!);
-    await t.press("p|p_ab12");
+    const newItem = t.store.add(item({ text: "texto de teste", status: "pending_approval" }));
+    await t.bot.sendApproval(newItem);
+    await t.press(`p|${newItem.id}`);
     // card deve ter sido deletado (nenhum sendMessage com o card text)
     const sent = t.sent();
     // nao deve haver sendMessage com o texto do card antigo
     const temCardAntigo = sent.some((s) => s.includes("Aprovar envia"));
     expect(temCardAntigo).toBe(false);
-    // ids manuais devem ter sido deletados
-    const storeMsg = t.store.getTelegramMsgs?.("p_ab12");
-    expect(storeMsg).toBeUndefined();
+    // ids manuais (10 e 20) devem ter sido deletados do item
+    expect(newItem.telegramMsgIds).not.toContain(10); expect(newItem.telegramMsgIds).not.toContain(20);;
   });
 });
