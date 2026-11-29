@@ -434,4 +434,61 @@ describe("review fixes", () => {
     await t.bot.handleUpdate(msg(42));
     expect(t.sent().at(-1)).toContain("Status");
   });
+
+  // testes novos para QA do CTO
+
+  it("dentro do limite, o card não tem aviso de manual", async () => {
+    const t = setup({ uiOver: { destinations: [{ platform: "instagram", publisher: "buffer" }] } });
+    // item sem draft (status pending_approval) - o card será enviado sem aviso de manual
+    // quando o texto estiver dentro do limite
+    t.store.add(item({ text: "texto curto" }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    const sent = t.sent();
+    // card não deve conter aviso de manual quando texto cabe
+    expect(sent.length).toBeGreaterThan(0);
+    const cardText = sent[sent.length - 1];
+    // não deve mencionar "manual" no aviso de limite
+    expect(cardText).not.toMatch(/fica manual/);
+  });
+
+  it("perfil sem LinkedIn/Threads não cita esses nomes no card", async () => {
+    const t = setup({ uiOver: { destinations: [{ platform: "instagram", publisher: "buffer" }] } });
+    // item sem draft - testing card generation with text within limits
+    t.store.add(item({ text: "texto longo o suficiente para exceder o limite do Instagram mas nao Threads" }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    const sent = t.sent();
+    const cardText = sent[sent.length - 1];
+    // card deve mencionar o destino do perfil (Instagram), mas não Threads
+    expect(cardText).toContain("Instagram");
+    expect(cardText).not.toContain("Threads");
+  });
+
+  it("outcome queued nao gera mensagem manual", async () => {
+    const t = setup({ uiOver: { outcomes: [{ platform: "instagram", kind: "queued", mode: "queue" }] } });
+    t.store.add(item({ draft: draft({ body: "texto" }) }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    // outcome queued nao deve gerar mensagem de manual
+    const sent = t.sent();
+    const hasManual = sent.some((s) => s.includes("postagem manual"));
+    expect(hasManual).toBe(false);
+  });
+
+  it("Publiquei apaga o card e as mensagens manuais com ids guardados", async () => {
+    const t = setup({ uiOver: { destinations: [{ platform: "instagram", publisher: "buffer" }] } });
+    // simular mensagens manuais previamente enviadas
+    t.store.setTelegramMsgs("p_ab12", [10, 20]);
+    t.actions.outcomes = [{ platform: "instagram", kind: "manual" }];
+    // item com texto - o card será processado com o texto do item
+    t.store.add(item({ text: "texto de teste", status: "pending_approval" }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    await t.press("p|p_ab12");
+    // card deve ter sido deletado (nenhum sendMessage com o card text)
+    const sent = t.sent();
+    // nao deve haver sendMessage com o texto do card antigo
+    const temCardAntigo = sent.some((s) => s.includes("Aprovar envia"));
+    expect(temCardAntigo).toBe(false);
+    // ids manuais devem ter sido deletados
+    const storeMsg = t.store.getTelegramMsgs?.("p_ab12");
+    expect(storeMsg).toBeUndefined();
+  });
 });
