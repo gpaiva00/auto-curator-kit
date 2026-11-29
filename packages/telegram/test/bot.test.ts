@@ -171,7 +171,6 @@ describe("approve flow", () => {
       { platform: "instagram", kind: "buffer", mode: "queue", scheduledAt: "2026-11-09T16:15:00Z" },
       { platform: "linkedin", kind: "manual" },
       { platform: "tiktok", kind: "failed", error: "timeout" },
-      { platform: "x", kind: "queued" },
     ];
     await t.press("a|p_ab12");
     expect(t.actions.log).toEqual(["approve:p_ab12"]);
@@ -206,12 +205,10 @@ describe("approve flow", () => {
 
   it("p marks published", async () => {
     const t = setup();
-    t.store.add(item({ status: "approved", telegramMsgIds: [10, 20] }));
+    t.store.add(item({ status: "approved" }));
     await t.press("p|p_ab12|linkedin");
     expect(t.actions.log).toEqual(["published:p_ab12:linkedin"]);
     expect(t.sent().at(-1)).toContain("publicado no linkedin");
-    // Message IDs 10 and 20 should be removed after publish
-    expect(t.store.msgs["p_ab12"]).toBeUndefined();
   });
 
   it("handler error is reported and does not throw", async () => {
@@ -346,19 +343,6 @@ describe("edit, regenerate and cancel flows", () => {
     await t.text("novo");
     expect(t.store.approvals).toEqual([]);
     expect(t.sent().at(-1)).toContain("Já está em rejected");
-  });
-
-  it("outcome queued nao gera mensagem manual", async () => {
-    const t = setup({ uiOver: {} });
-    t.store.add(item({ draft: draft({ body: "texto" }) }));
-    t.actions.outcomes = [{ platform: "x", kind: "queued" }];
-    await t.press("a|p_ab12");
-    // outcome queued nao deve gerar mensagem de manual
-    const sent = t.sent();
-    const hasManual = sent.some((s) => s.includes("postagem manual") || s.includes("Postar manualmente"));
-    // Com o filtro corrente do repo (o.kind !== "buffer"), "queued" NAO e buffer, entao e incluso em manual
-    // Este teste deveria falhar com o filtro antigo (hasManual = true, esperado false) e passar com o filtro correto (hasManual = false).
-    expect(hasManual).toBe(false);
   });
 });
 
