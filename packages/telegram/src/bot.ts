@@ -1,4 +1,4 @@
-import { charCount, errMsg, silentLogger, composeText, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
+import { charCount, destinationMaxChars, errMsg, silentLogger, composeText, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
 import { TelegramApi, TelegramError, type InlineKeyboard, type Update } from "./api.js";
 import { BOT_COMMANDS, menuCommands, resolveCommand, type CommandName } from "./commands.js";
 import { approvalKeyboard, manualKeyboard, parseCallback, reasonsKeyboard } from "./keyboards.js";
@@ -9,6 +9,8 @@ export { BOT_COMMANDS };
 
 export const KV_OFFSET = "tg_offset";
 export const KV_AWAIT = "tg_await";
+/** Chave por item com os ids das mensagens manuais enviadas (persiste across restart). */
+export const KV_MANUAL_IDS = "tg_manual_ids:";
 export const MAX_BODY = 5000;
 export const MAX_HEADLINE = 200;
 
@@ -40,8 +42,6 @@ export class TelegramBot implements Notifier {
   private abort?: AbortController;
   private loop?: Promise<void>;
   private readonly detached = new Set<Promise<void>>();
-  /** Ids das mensagens manuais (mídia + texto) enviadas por item, para apagar apenas quando o último destino é marcado. */
-  private readonly manualMsgs = new Map<string, number[]>();
   private failFn!: (e: Error) => void;
   /** Resolves when polling stopped for a reason that needs the operator (e.g. another poller uses the token). */
   readonly failed: Promise<Error> = new Promise((r) => (this.failFn = r));
@@ -74,7 +74,7 @@ export class TelegramBot implements Notifier {
         const cabem: string[] = [];
         const passandoDoMax: string[] = [];
         for (const dest of this.d.ui.destinations) {
-          const max = dest.maxChars;
+          const max = destinationMaxChars(dest);
           if (max !== undefined) {
             if (n > max) passandoDoMax.push(`${platformName(dest.platform)} (${n}/${max})`);
             else cabem.push(platformName(dest.platform));
@@ -82,7 +82,8 @@ export class TelegramBot implements Notifier {
         }
         if (passandoDoMax.length > 0) {
           const cabemPart = cabem.length > 0 ? cabem.join(", ") : "";
-          const header = `${cabemPart ? `Aprovar envia ${cabemPart}; ` : ""}${passandoDoMax.join(" e ")} ficam manuais`;
+          const verbo = passandoDoMax.length === 1 ? "fica manual" : "ficam manuais";
+          const header = `${cabemPart ? `Aprovar envia ${cabemPart}; ` : ""}${passandoDoMax.join(" e ")} ${verbo}`;
           sent.push((await this.d.api.sendMessage(chat, `${header}\n${approvalCard}`, { reply_markup: { inline_keyboard: approvalKeyboard(item.id) } })).message_id);
         } else {
           sent.push((await this.d.api.sendMessage(chat, approvalCard, { reply_markup: { inline_keyboard: approvalKeyboard(item.id) } })).message_id);
@@ -421,7 +422,7 @@ export class TelegramBot implements Notifier {
         await this.ack(q.id);
         // Marca primeiro: se falhar, nenhuma mensagem é apagada e o botão continua disponível.
         await actions.markPublished(id, arg);
-        const pendentes = store.listPublications({ status: ["manual", "failed"] }).filter((p) => p.itemId === id);
+        const pendentes = store.listPublications({ itemId: id, status: ["manual", "failed"] });
         if (pendentes.length) {
           // Ainda há destinos manuais: só remove a linha deste destino do teclado; mantém as mensagens.
           if (mid) {
@@ -431,10 +432,11 @@ export class TelegramBot implements Notifier {
           }
           return void (await this.reply(chat, S.published(label, arg)));
         }
-        // Último destino: apaga exatamente as mensagens manuais enviadas (mídia + texto).
-        const manualIds = this.manualMsgs.get(id) ?? [];
-        if (manualIds.length) await this.deleteMessages(manualIds);
-        this.manualMsgs.delete(id);
+        // Último destino: apaga exatamente as mensagens manuais enviadas (mídia + texto), no chat do toque.
+        const key = KV_MANUAL_IDS + id;
+        const manualIds = (JSON.parse(store.kvGet(key) ?? "[]") as number[]);
+        if (manualIds.length) await this.d.api.deleteMessages(chat, manualIds).catch(() => {});
+        store.kvDel(key);
         if (mid) await this.d.api.deleteMessages(chat, [mid]).catch(() => {});
         return void (await this.reply(chat, S.published(label, arg)));
       }
@@ -451,8 +453,10 @@ export class TelegramBot implements Notifier {
     for (const [i, m] of media.entries()) ids.push((await this.d.api.sendMedia(chat, m, S.finalMediaCaption(label, i + 1, media.length))).message_id);
     const textId = (await this.reply(chat, finalText(item, this.d.ui, platforms), manualKeyboard(item.id, platforms, this.d.ui.destinations))).message_id;
     ids.push(textId);
-    // Guarda os ids reais enviados para que o último "Publiquei" apague exatamente estas mensagens.
-    this.manualMsgs.set(item.id, [...(this.manualMsgs.get(item.id) ?? []), ...ids]);
+    // Persiste os ids reais enviados: sobrevive a restart do bot.
+    const key = KV_MANUAL_IDS + item.id;
+    const anteriores = JSON.parse(this.d.store.kvGet(key) ?? "[]") as number[];
+    this.d.store.kvSet(key, JSON.stringify([...anteriores, ...ids]));
   }
 }
 

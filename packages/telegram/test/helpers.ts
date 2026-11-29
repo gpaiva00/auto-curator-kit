@@ -130,8 +130,9 @@ export class FakeStore implements StorePort {
   recordApproval(id: string, action: string, reason?: string) {
     this.approvals.push({ id, action, reason });
   }
-  listPublications(opts?: { status?: Publication["status"][]; limit?: number }): Publication[] {
+  listPublications(opts?: { itemId?: string; status?: Publication["status"][]; limit?: number }): Publication[] {
     return this.publications
+      .filter((p) => opts?.itemId === undefined || p.itemId === opts.itemId)
       .filter((p) => !opts?.status || opts.status.includes(p.status))
       .slice(0, opts?.limit ?? 1e9);
   }

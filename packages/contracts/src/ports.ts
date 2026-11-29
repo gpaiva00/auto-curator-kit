@@ -169,7 +169,7 @@ export interface StorePort {
   setTelegramMsgs(id: string, ids: number[]): void;
   setPriority(id: string, priority: number): void;
   recordApproval(id: string, action: "approve" | "reject" | "edit_body" | "edit_headline" | "regenerate" | "published_manual", reason?: string): void;
-  listPublications(opts?: { status?: Publication["status"][]; limit?: number }): Publication[];
+  listPublications(opts?: { itemId?: string; status?: Publication["status"][]; limit?: number }): Publication[];
   kvGet(k: string): string | undefined;
   kvSet(k: string, v: string): void;
   kvDel(k: string): void;

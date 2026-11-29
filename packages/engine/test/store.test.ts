@@ -55,6 +55,8 @@ describe("store", () => {
     const p = s.addPublication({ itemId: a.id, platform: "x", publisher: "manual", status: "manual" });
     s.updatePublication(p.id, { status: "published" });
     expect(s.listPublications({ status: ["published"] })).toHaveLength(1);
+    expect(s.listPublications({ itemId: a.id })).toHaveLength(1);
+    expect(s.listPublications({ itemId: "inexistente" })).toHaveLength(0);
     s.recordApproval(a.id, "reject", "antigo");
     expect(s.approvalsOf(a.id)[0]!.reason).toBe("antigo");
   });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BOT_COMMANDS, KV_AWAIT, KV_OFFSET, TelegramError } from "../src/index.js";
-import { draft, dest, item, publication, setup, tmpFile } from "./helpers.js";
+import { BOT_COMMANDS, KV_AWAIT, KV_MANUAL_IDS, KV_OFFSET, TelegramApi, TelegramBot, TelegramError } from "../src/index.js";
+import { draft, dest, fakeFetch, item, publication, setup, tmpFile, ui as makeUi } from "./helpers.js";
 
 describe("access and polling", () => {
   it("ignores unauthorized chats (text and callbacks)", async () => {
@@ -157,7 +157,7 @@ describe("sendApproval / notify", () => {
     await t.bot.sendApproval(t.store.get("p_ab12")!);
     const card = t.sent().at(-1)!;
     // só o Instagram estoura; o cabeçalho cita o destino e a contagem com charCount (43), não text.length
-    expect(card.split("\n")[0]).toBe("Aprovar envia TikTok, LinkedIn; Instagram (43/5) ficam manuais");
+    expect(card.split("\n")[0]).toBe("Aprovar envia TikTok, LinkedIn; Instagram (43/5) fica manual");
   });
 
   it("header cita todos os destinos estourados", async () => {
@@ -542,5 +542,57 @@ describe("review fixes", () => {
     await expect(t.press("p|p_ab12|linkedin", 1, 501)).resolves.toBeUndefined();
     expect(t.net.of("deleteMessages")).toHaveLength(0);
     expect(t.sent().at(-1)).toContain("boom");
+  });
+
+  it("ids manuais persistem no kv e sobrevivem a restart do bot", async () => {
+    const t = setup({ uiOver: { destinations: [dest("linkedin", { publisher: "manual" }), dest("tiktok", { publisher: "manual" })] } });
+    const photo = tmpFile("manual.png");
+    const i = t.store.add(item({ prepared: [{ type: "image", localPath: photo, thirdParty: false, platform: "linkedin" }, { type: "image", localPath: photo, thirdParty: false, platform: "tiktok" }] }));
+    t.actions.outcomes = [{ platform: "linkedin", kind: "manual" }, { platform: "tiktok", kind: "manual" }];
+    t.store.publications = [publication(i.id, "linkedin"), publication(i.id, "tiktok")];
+    await t.press("a|p_ab12");
+    expect(JSON.parse(t.store.kvGet(KV_MANUAL_IDS + i.id)!)).toEqual([100, 101, 102]);
+
+    // 1o Publiquei no bot antigo; depois "restart": novo bot, mesmo store/kv
+    await t.press("p|p_ab12|linkedin", 1, 500);
+    const net2 = fakeFetch();
+    const api2 = new TelegramApi("TOKEN", net2.f);
+    const bot2 = new TelegramBot({ api: api2, allowedChatIds: ["1"], store: t.store, actions: t.actions, ui: makeUi({ destinations: [dest("linkedin", { publisher: "manual" }), dest("tiktok", { publisher: "manual" })] }), sleep: async () => {} });
+    await bot2.handleUpdate({ update_id: 3, callback_query: { id: "cq2", data: "p|p_ab12|tiktok", message: { message_id: 501, chat: { id: 1 } } } });
+    await bot2.settle();
+    expect(net2.of("deleteMessages").map((c) => c.body.message_ids)).toEqual([[100, 101, 102], [501]]);
+    expect(t.store.kvGet(KV_MANUAL_IDS + i.id)).toBeUndefined();
+  });
+
+  it("apagamento usa o chat do toque, não o principal", async () => {
+    const t = setup({ chats: ["1", "2"] });
+    const i = t.store.add(item({ status: "approved" }));
+    t.store.publications = [publication(i.id, "linkedin")];
+    t.store.kvSet(KV_MANUAL_IDS + i.id, JSON.stringify([77, 88]));
+    await t.press("p|p_ab12|linkedin", 2, 600);
+    const dels = t.net.of("deleteMessages");
+    expect(dels.at(-2)!.body).toEqual({ chat_id: "2", message_ids: [77, 88] });
+    expect(dels.at(-1)!.body).toEqual({ chat_id: "2", message_ids: [600] });
+  });
+
+  it("listPublications consulta por item, não o limite global de 100", async () => {
+    const t = setup();
+    const i = t.store.add(item({ status: "approved" }));
+    // 150 publicações de outros itens + 2 pendentes deste item (linkedin é marcado, tiktok fica)
+    t.store.publications = Array.from({ length: 150 }, (_, n) => publication(`outro_${n}`, "instagram"));
+    t.store.publications.push(publication(i.id, "linkedin"), publication(i.id, "tiktok"));
+    await t.press("p|p_ab12|linkedin", 1, 700);
+    // achou as publicações do item mesmo depois das 100 primeiras: 1o Publiquei não apaga o card
+    expect(t.net.of("deleteMessages")).toHaveLength(0);
+    expect(t.net.of("editMessageReplyMarkup")).toHaveLength(1);
+    expect(t.actions.log).toEqual(["published:p_ab12:linkedin"]);
+  });
+
+  it("cabeçalho usa destinationMaxChars (Threads/Buffer tem 500 implícito)", async () => {
+    const t = setup({ uiOver: { destinations: [dest("threads", { publisher: "buffer" })] } });
+    t.store.add(item({ draft: draft({ body: "x".repeat(510) }) }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    const header = t.sent().at(-1)!.split("\n")[0];
+    expect(header).toMatch(/^Threads \(\d+\/500\) fica manual$/);
   });
 });

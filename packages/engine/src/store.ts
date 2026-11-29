@@ -428,10 +428,19 @@ export class Store implements StorePort {
     const rows = this.db.prepare("SELECT status, created_at, scheduled_at FROM publications WHERE platform = ? AND status != 'failed' AND error IS NULL").all(platform) as { status: string; created_at: string; scheduled_at: string | null }[];
     return rows.filter((r) => dayKey(new Date(r.status === "queued" && r.scheduled_at ? r.scheduled_at : r.created_at), this.timezone) === day).length;
   }
-  listPublications(opts: { status?: Publication["status"][]; limit?: number } = {}): Publication[] {
-    const sts = opts.status ?? [];
-    const where = sts.length ? `WHERE status IN (${placeholders(sts.length)})` : "";
-    return (this.db.prepare(`SELECT * FROM publications ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(...sts, opts.limit ?? 100) as Row[]).map(toPublication);
+  listPublications(opts: { itemId?: string; status?: Publication["status"][]; limit?: number } = {}): Publication[] {
+    const clauses: string[] = [];
+    const params: (string | number | null)[] = [];
+    if (opts.itemId !== undefined) {
+      clauses.push("item_id = ?");
+      params.push(opts.itemId);
+    }
+    if (opts.status?.length) {
+      clauses.push(`status IN (${placeholders(opts.status.length)})`);
+      params.push(...opts.status);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    return (this.db.prepare(`SELECT * FROM publications ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(...params, opts.limit ?? 100) as Row[]).map(toPublication);
   }
 
   // ------------------------------------------------------------ kv
