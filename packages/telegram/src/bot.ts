@@ -423,7 +423,12 @@ export class TelegramBot implements Notifier {
         if (!arg) return void (await this.ack(q.id, S.toastInvalid));
         // Delete the approval card message using its message ID
         if (mid) await this.d.api.deleteMessages(chat, [mid]).catch(() => {});
-        // Note: manual messages IDs are tracked via store; markPublished below
+        // Delete stored manual message IDs from item
+        const item = this.d.store.get(id);
+        const storedManualIds = item?.telegramMsgIds ?? [];
+        if (storedManualIds.length) await this.d.api.deleteMessages(chat, storedManualIds).catch(() => {});
+        // Clear stored manual message IDs
+        // Note: markPublished will handle the item status transition
         await actions.markPublished(id, arg);
         return void (await this.reply(chat, S.published(label, arg)));
       }
