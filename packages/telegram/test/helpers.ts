@@ -28,6 +28,19 @@ export function fakeFetch() {
 
 export const dest = (platform: string, over: Partial<Destination> = {}): Destination => ({ platform, publisher: "manual", mode: "draft", dailyCap: 4, only: "any", ...over });
 
+export const publication = (itemId: string, platform: string, status: Publication["status"] = "manual"): Publication => ({
+  id: `pub_${platform}`,
+  itemId,
+  platform,
+  publisher: "manual",
+  externalId: null,
+  mode: "draft",
+  status,
+  scheduledAt: null,
+  error: null,
+  createdAt: "2026-11-01T00:00:00Z",
+});
+
 export const ui = (over: Partial<ApprovalUiConfig> = {}): ApprovalUiConfig => ({
   profileName: "Perfil Teste",
   credit: "show",
@@ -83,6 +96,7 @@ export class FakeStore implements StorePort {
   kv = new Map<string, string>();
   approvals: { id: string; action: string; reason?: string }[] = [];
   msgs: Record<string, number[]> = {};
+  publications: Publication[] = [];
   add(i: Item) {
     this.items.set(i.id, i);
     return i;
@@ -116,8 +130,10 @@ export class FakeStore implements StorePort {
   recordApproval(id: string, action: string, reason?: string) {
     this.approvals.push({ id, action, reason });
   }
-  listPublications(): Publication[] {
-    return [];
+  listPublications(opts?: { status?: Publication["status"][]; limit?: number }): Publication[] {
+    return this.publications
+      .filter((p) => !opts?.status || opts.status.includes(p.status))
+      .slice(0, opts?.limit ?? 1e9);
   }
   kvGet(k: string) {
     return this.kv.get(k);
@@ -173,6 +189,7 @@ export class FakeActions implements BotActions {
   }
   async markPublished(id: string, platform: string) {
     this.log.push(`published:${id}:${platform}`);
+    this.store.publications = this.store.publications.filter((p) => !(p.itemId === id && p.platform === platform));
   }
   async agenda() {
     this.log.push("agenda");

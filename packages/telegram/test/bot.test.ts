@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BOT_COMMANDS, KV_AWAIT, KV_OFFSET, TelegramError } from "../src/index.js";
-import { draft, item, setup, tmpFile } from "./helpers.js";
+import { draft, dest, item, publication, setup, tmpFile } from "./helpers.js";
 
 describe("access and polling", () => {
   it("ignores unauthorized chats (text and callbacks)", async () => {
@@ -151,6 +151,22 @@ describe("sendApproval / notify", () => {
     expect(t.net.of("sendMessage")).toHaveLength(4);
   });
 
+  it("header usa charCount e cita todos os destinos que estouraram", async () => {
+    const t = setup({ uiOver: { destinations: [dest("instagram", { maxChars: 5 }), dest("tiktok", { maxChars: 60 }), dest("linkedin", { maxChars: 100 })] } });
+    t.store.add(item({ draft: draft({ body: "🚨🚨🚨" }) })); // emoji: charCount diverge de length
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    const card = t.sent().at(-1)!;
+    // só o Instagram estoura; o cabeçalho cita o destino e a contagem com charCount (43), não text.length
+    expect(card.split("\n")[0]).toBe("Aprovar envia TikTok, LinkedIn; Instagram (43/5) ficam manuais");
+  });
+
+  it("header cita todos os destinos estourados", async () => {
+    const t = setup({ uiOver: { destinations: [dest("instagram", { maxChars: 5 }), dest("tiktok", { maxChars: 6 }), dest("linkedin", { maxChars: 100 })] } });
+    t.store.add(item({ draft: draft({ body: "🚨🚨🚨" }) }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    expect(t.sent().at(-1)!.split("\n")[0]).toBe("Aprovar envia LinkedIn; Instagram (43/5) e TikTok (43/6) ficam manuais");
+  });
+
   it("a failing secondary chat does not break the primary", async () => {
     const t = setup({ chats: ["1", "2"] });
     const api = (t.bot as any).d.api;
@@ -206,9 +222,13 @@ describe("approve flow", () => {
   it("p marks published", async () => {
     const t = setup();
     t.store.add(item({ status: "approved" }));
+    t.store.publications = [publication("p_ab12", "linkedin")];
     await t.press("p|p_ab12|linkedin");
     expect(t.actions.log).toEqual(["published:p_ab12:linkedin"]);
+    expect(t.net.of("answerCallbackQuery")).toHaveLength(1);
     expect(t.sent().at(-1)).toContain("publicado no linkedin");
+    // último destino: apaga o card (mid=50); nenhum id manual pré-setado foi usado
+    expect(t.net.of("deleteMessages").map((c) => c.body.message_ids)).toEqual([[50]]);
   });
 
   it("handler error is reported and does not throw", async () => {
@@ -286,15 +306,15 @@ describe("edit, regenerate and cancel flows", () => {
     expect(t.store.kvGet(KV_AWAIT)).toBeUndefined();
   });
 
-  it("needs_human: o card não tem Aprovar e o botão antigo é recusado; item dentro do limite segue com Aprovar", async () => {
+  it("needs_human: o card mostra Aprovar, Rejeitar, Editar texto, Editar título e Refazer", async () => {
     const t = setup({ chats: ["1"] });
     t.store.add(item({ draft: { ...draft(), verdict: "needs_human" } }));
     await t.bot.sendApproval(t.store.get("p_ab12")!);
     const kb = t.net.of("sendMessage")[0]!.body.reply_markup.inline_keyboard.flat().map((b: { callback_data: string }) => b.callback_data);
-    expect(kb).not.toContain("a|p_ab12");
-    expect(kb).toEqual(expect.arrayContaining(["rg|p_ab12", "eb|p_ab12", "r|p_ab12"]));
+    expect(kb).toContain("a|p_ab12");
+    expect(kb).toEqual(expect.arrayContaining(["a|p_ab12", "rg|p_ab12", "eb|p_ab12", "r|p_ab12"]));
     await t.press("a|p_ab12");
-    expect(t.actions.log.filter((l) => l.startsWith("approve"))).toHaveLength(0);
+    expect(t.actions.log.filter((l) => l.startsWith("approve"))).toHaveLength(1);
   });
 
   it("item dentro do limite: o card segue com Aprovar", async () => {
@@ -433,5 +453,94 @@ describe("review fixes", () => {
     expect(t.net.calls).toHaveLength(0);
     await t.bot.handleUpdate(msg(42));
     expect(t.sent().at(-1)).toContain("Status");
+  });
+
+  // testes novos para QA do CTO
+
+  it("dentro do limite, o card não tem aviso de manual", async () => {
+    const t = setup({ uiOver: { destinations: [dest("instagram", { publisher: "buffer" })] } });
+    // item sem draft (status pending_approval) - o card será enviado sem aviso de manual
+    // quando o texto estiver dentro do limite
+    t.store.add(item({ text: "texto curto" }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    const sent = t.sent();
+    // card não deve conter aviso de manual quando texto cabe
+    expect(sent.length).toBeGreaterThan(0);
+    const cardText = sent[sent.length - 1];
+    // não deve mencionar "manual" no aviso de limite
+    expect(cardText).not.toMatch(/fica manual/);
+  });
+
+  it("perfil sem LinkedIn/Threads não cita esses nomes no card", async () => {
+    const t = setup({ uiOver: { destinations: [dest("instagram", { publisher: "buffer" })] } });
+    // item sem draft - testing card generation with text within limits
+    t.store.add(item({ text: "texto longo o suficiente para exceder o limite do Instagram mas nao Threads" }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    const sent = t.sent();
+    const cardText = sent[sent.length - 1];
+    // card deve mencionar o destino do perfil (Instagram), mas não Threads
+    expect(cardText).toContain("Instagram");
+    expect(cardText).not.toContain("Threads");
+  });
+
+  it("outcome queued nao gera mensagem manual", async () => {
+    const t = setup({ uiOver: {} });
+    t.store.add(item({ draft: draft({ body: "texto" }) }));
+    t.actions.outcomes = [{ platform: "x", kind: "queued" }];
+    await t.press("a|p_ab12");
+    // outcome queued nao deve gerar mensagem de manual
+    // Com filtro corrente (manual || failed): "queued" NAO e manual, nao ha mensagem manual
+    // Com filtro antigo (!= "buffer"): "queued" e incluido em manual, ha mensagem
+    const sent = t.sent();
+    const hasManual = sent.some((s) => s.includes("postagem manual") || s.includes("Postar manualmente"));
+    expect(hasManual).toBe(false);
+  });
+
+  it("Publiquei com 2 destinos manuais e mídia: apaga só no último, com ack em cada toque", async () => {
+    const t = setup({ uiOver: { destinations: [dest("linkedin", { publisher: "manual" }), dest("tiktok", { publisher: "manual" })] } });
+    const photo = tmpFile("manual.png");
+    const i = t.store.add(item({ prepared: [{ type: "image", localPath: photo, thirdParty: false, platform: "linkedin" }, { type: "image", localPath: photo, thirdParty: false, platform: "tiktok" }] }));
+    t.actions.outcomes = [{ platform: "linkedin", kind: "manual" }, { platform: "tiktok", kind: "manual" }];
+    t.store.publications = [publication(i.id, "linkedin"), publication(i.id, "tiktok")];
+
+    // aprova: card + mídia manual + texto manual são enviados; nenhum id é pré-setado
+    await t.press("a|p_ab12");
+    expect(i.telegramMsgIds).toEqual([]); // nenhum id pré-setado: nada a apagar na aprovação
+    const deletesAposAprovar = t.net.of("deleteMessages").map((c) => c.body.message_ids);
+    expect(deletesAposAprovar).toHaveLength(0);
+    const sends = t.net.of("sendMessage").map((c) => c.body.text as string);
+    expect(sends.some((s) => s.includes("Postar manualmente no LinkedIn + TikTok"))).toBe(true);
+    const kbFinal = t.net.of("sendMessage").at(-1)!.body.reply_markup.inline_keyboard;
+    expect(kbFinal.flat().map((b: any) => b.callback_data).filter(Boolean)).toEqual(["p|p_ab12|linkedin", "p|p_ab12|tiktok"]);
+
+    // 1o Publiquei: ack, markPublished, NÃO apaga nada e tira só a linha do linkedin
+    t.actions.markPublished = async (id: string, platform: string) => {
+      t.actions.log.push(`published:${id}:${platform}`);
+      t.store.publications = t.store.publications.filter((p) => !(p.itemId === id && p.platform === platform));
+    };
+    await t.press("p|p_ab12|linkedin", 1, 500);
+    expect(t.net.of("answerCallbackQuery")).toHaveLength(2); // aprovar + 1o Publiquei
+    expect(t.net.of("deleteMessages").map((c) => c.body.message_ids)).toEqual(deletesAposAprovar); // nenhuma deleção nova
+    const kbRestante = t.net.of("editMessageReplyMarkup").at(-1)!.body.reply_markup.inline_keyboard;
+    expect(kbRestante.flat().map((b: any) => b.callback_data).filter(Boolean)).toEqual(["p|p_ab12|tiktok"]);
+    expect(t.sent().some((s) => s.includes("Publicado no TikTok"))).toBe(false);
+
+    // 2o Publiquei (último destino): ack e apaga exatamente os ids enviados (mídia + texto), mais o card
+    await t.press("p|p_ab12|tiktok", 1, 500);
+    expect(t.net.of("answerCallbackQuery")).toHaveLength(3);
+    // mensagens manuais = 2 photos + texto manual: ids 100, 101, 102 retornados pela API fake
+    const deleteMsgs = t.net.of("deleteMessages").map((c) => c.body.message_ids as number[]);
+    expect(deleteMsgs.at(-1)).toEqual([500]); // card do segundo toque
+    expect(deleteMsgs.at(-2)!.slice().sort((a, b) => a - b)).toEqual([100, 101, 102]);
+  });
+
+  it("Publiquei: falha de markPublished não apaga nada", async () => {
+    const t = setup();
+    const i = t.store.add(item({ status: "approved" }));
+    t.store.publications = [publication(i.id, "linkedin")];
+    t.actions.markPublished = async () => { throw new Error("boom"); };
+    await expect(t.press("p|p_ab12|linkedin", 1, 501)).resolves.toBeUndefined();
+    expect(t.net.of("deleteMessages")).toHaveLength(0);
+    expect(t.sent().at(-1)).toContain("boom");
   });
 });

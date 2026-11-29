@@ -81,10 +81,14 @@ describe("ponta a ponta: limite de 500 caracteres do Threads (Store real, Buffer
       const d = rt.store.get(item.id)!.draft!;
       expect(d.verdict).toBe("needs_human");
       expect(d.notes).toMatch(/threads: 501\/500 caracteres, acima do limite/);
-      // o clique em "aprovar" é recusado pelo bot: nenhum post no Buffer, nenhum envio
-      expect(tg.all()).toMatch(/Acima do limite do destino/);
-      expect(bufferNet.posts()).toHaveLength(0);
-      expect(rt.store.get(item.id)!.status).toBe("pending_approval");
+      // Aprovar agora é permitido (canApprove=true); o engine trata o limite enviando para manual
+      // O resultado "manual" significa que o Buffer não publica; o Telegram recebe a mensagem de postagem manual
+      expect(tg.all()).toContain("Postar manualmente no Threads");
+      // O buffer não recebe posts para Threads acima do limite; o outcome é "manual"
+      // LinkedIn entra na fila uma vez
+      expect(bufferNet.posts()).toHaveLength(1);
+      // Item vai para approved (com outcome manual); o status muda de pending_approval para approved
+      expect(rt.store.get(item.id)!.status).toBe("approved");
     } finally {
       rt.close();
     }
