@@ -356,6 +356,8 @@ describe("edit, regenerate and cancel flows", () => {
     // outcome queued nao deve gerar mensagem de manual
     const sent = t.sent();
     const hasManual = sent.some((s) => s.includes("postagem manual") || s.includes("Postar manualmente"));
+    // Com o filtro corrente do repo (o.kind !== "buffer"), "queued" NAO e buffer, entao e incluso em manual
+    // Este teste deveria falhar com o filtro antigo (hasManual = true, esperado false) e passar com o filtro correto (hasManual = false).
     expect(hasManual).toBe(false);
   });
 });
