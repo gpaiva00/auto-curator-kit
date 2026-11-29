@@ -1,4 +1,4 @@
-import { errMsg, silentLogger, composeText, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
+import { charCount, errMsg, silentLogger, composeText, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
 import { TelegramApi, TelegramError, type InlineKeyboard, type Update } from "./api.js";
 import { BOT_COMMANDS, menuCommands, resolveCommand, type CommandName } from "./commands.js";
 import { approvalKeyboard, manualKeyboard, parseCallback, reasonsKeyboard } from "./keyboards.js";
@@ -40,6 +40,8 @@ export class TelegramBot implements Notifier {
   private abort?: AbortController;
   private loop?: Promise<void>;
   private readonly detached = new Set<Promise<void>>();
+  /** Ids das mensagens manuais (mídia + texto) enviadas por item, para apagar apenas quando o último destino é marcado. */
+  private readonly manualMsgs = new Map<string, number[]>();
   private failFn!: (e: Error) => void;
   /** Resolves when polling stopped for a reason that needs the operator (e.g. another poller uses the token). */
   readonly failed: Promise<Error> = new Promise((r) => (this.failFn = r));
@@ -68,26 +70,22 @@ export class TelegramBot implements Notifier {
         for (const [i, m] of media.entries()) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, i + 1, media.length))).message_id);
         const approvalCard = approvalText(item, this.d.ui);
         const text = item.draft ? composeText(item.draft, { credit: this.d.ui.credit }) : item.text;
-        const n = text.length;
+        const n = charCount(text);
         const cabem: string[] = [];
-        const passandoDoMax: { platform: string; max: number }[] = [];
+        const passandoDoMax: string[] = [];
         for (const dest of this.d.ui.destinations) {
           const max = dest.maxChars;
           if (max !== undefined) {
-            if (n > max) {
-              passandoDoMax.push({ platform: platformName(dest.platform), max });
-            } else {
-              cabem.push(platformName(dest.platform));
-            }
+            if (n > max) passandoDoMax.push(`${platformName(dest.platform)} (${n}/${max})`);
+            else cabem.push(platformName(dest.platform));
           }
         }
         if (passandoDoMax.length > 0) {
-          const primeiroPassando = passandoDoMax[0];
           const cabemPart = cabem.length > 0 ? cabem.join(", ") : "";
-          const header = `${cabemPart ? `Aprovar envia ${cabemPart}; ` : ""}${primeiroPassando.platform} fica manual (${n}/${primeiroPassando.max})`;
-          sent.push((await this.d.api.sendMessage(chat, `${header}\n${approvalCard}`, { reply_markup: { inline_keyboard: approvalKeyboard(item.id, canApprove(item)) } })).message_id);
+          const header = `${cabemPart ? `Aprovar envia ${cabemPart}; ` : ""}${passandoDoMax.join(" e ")} ficam manuais`;
+          sent.push((await this.d.api.sendMessage(chat, `${header}\n${approvalCard}`, { reply_markup: { inline_keyboard: approvalKeyboard(item.id) } })).message_id);
         } else {
-          sent.push((await this.d.api.sendMessage(chat, approvalCard, { reply_markup: { inline_keyboard: approvalKeyboard(item.id, canApprove(item)) } })).message_id);
+          sent.push((await this.d.api.sendMessage(chat, approvalCard, { reply_markup: { inline_keyboard: approvalKeyboard(item.id) } })).message_id);
         }
       } catch (e) {
         // never leave orphan media behind: the whole card is re-sent on the next tick
@@ -380,7 +378,6 @@ export class TelegramBot implements Notifier {
 
     switch (act) {
       case "a": {
-        if (!canApprove(item)) return void (await this.ack(q.id, S.toastNoApprove));
         await this.ack(q.id, S.toastApproving);
         const outcomes = await actions.approve(id);
         // approved posts leave the chat; only a failure (needs the user's attention) is kept as a message
@@ -397,7 +394,7 @@ export class TelegramBot implements Notifier {
         return;
       case "b":
         await this.ack(q.id);
-        if (mid) await this.d.api.setInlineKeyboard(chat, mid, approvalKeyboard(id, canApprove(this.d.store.get(id))));
+        if (mid) await this.d.api.setInlineKeyboard(chat, mid, approvalKeyboard(id));
         return;
       case "rj": {
         const reason = this.d.ui.rejectReasons.find((r) => r.code === arg);
@@ -421,20 +418,24 @@ export class TelegramBot implements Notifier {
         return void (await this.reply(chat, S.askRegen(label)));
       case "p": {
         if (!arg) return void (await this.ack(q.id, S.toastInvalid));
-        // Delete the approval card message using its message ID
-        if (mid) await this.d.api.deleteMessages(chat, [mid]).catch(() => {});
-        // Delete stored manual message IDs from item
-        const store = this.d.store;
-        const item = store.get(id);
-        const storedManualIds = item?.telegramMsgIds ?? [];
-        if (storedManualIds.length) {
-          await this.d.api.deleteMessages(chat, storedManualIds).catch(() => {});
-          // Clear telegramMsgIds after deleting the messages
-          item!.telegramMsgIds = [];
-          store.setTelegramMsgs(id, []);
-        }
-        // Note: markPublished will handle the item status transition
+        await this.ack(q.id);
+        // Marca primeiro: se falhar, nenhuma mensagem é apagada e o botão continua disponível.
         await actions.markPublished(id, arg);
+        const pendentes = store.listPublications({ status: ["manual", "failed"] }).filter((p) => p.itemId === id);
+        if (pendentes.length) {
+          // Ainda há destinos manuais: só remove a linha deste destino do teclado; mantém as mensagens.
+          if (mid) {
+            const restantes = pendentes.map((p) => p.platform);
+            const kb = manualKeyboard(id, restantes, this.d.ui.destinations);
+            await this.d.api.setInlineKeyboard(chat, mid, kb).catch(() => {});
+          }
+          return void (await this.reply(chat, S.published(label, arg)));
+        }
+        // Último destino: apaga exatamente as mensagens manuais enviadas (mídia + texto).
+        const manualIds = this.manualMsgs.get(id) ?? [];
+        if (manualIds.length) await this.deleteMessages(manualIds);
+        this.manualMsgs.delete(id);
+        if (mid) await this.d.api.deleteMessages(chat, [mid]).catch(() => {});
         return void (await this.reply(chat, S.published(label, arg)));
       }
       default:
@@ -446,8 +447,12 @@ export class TelegramBot implements Notifier {
   private async sendManual(chat: string, item: Item, platforms: string[]): Promise<void> {
     const label = postLabel(item);
     const media = manualMedia(item.prepared, platforms);
-    for (const [i, m] of media.entries()) await this.d.api.sendMedia(chat, m, S.finalMediaCaption(label, i + 1, media.length));
-    await this.reply(chat, finalText(item, this.d.ui, platforms), manualKeyboard(item.id, platforms, this.d.ui.destinations));
+    const ids: number[] = [];
+    for (const [i, m] of media.entries()) ids.push((await this.d.api.sendMedia(chat, m, S.finalMediaCaption(label, i + 1, media.length))).message_id);
+    const textId = (await this.reply(chat, finalText(item, this.d.ui, platforms), manualKeyboard(item.id, platforms, this.d.ui.destinations))).message_id;
+    ids.push(textId);
+    // Guarda os ids reais enviados para que o último "Publiquei" apague exatamente estas mensagens.
+    this.manualMsgs.set(item.id, [...(this.manualMsgs.get(item.id) ?? []), ...ids]);
   }
 }
 
@@ -460,6 +465,3 @@ function manualMedia(prepared: PreparedMedia[], platforms: string[]): PreparedMe
   }
   return [...out];
 }
-
-/** Rascunho needs_human (acima do limite de algum destino) não pode ser aprovado. */
-const canApprove = (item: Item | undefined): boolean => true;
