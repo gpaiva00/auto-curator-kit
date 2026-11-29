@@ -421,9 +421,10 @@ export class TelegramBot implements Notifier {
         return void (await this.reply(chat, S.askRegen(label)));
       case "p": {
         if (!arg) return void (await this.ack(q.id, S.toastInvalid));
-        await this.ack(q.id, S.toastPublished);
+        // Delete the approval card message using its message ID
+        if (mid) await this.d.api.deleteMessages(chat, [mid]).catch(() => {});
+        // Note: manual messages IDs are tracked via store; markPublished below
         await actions.markPublished(id, arg);
-        if (mid) await this.d.api.setInlineKeyboard(chat, mid, []).catch(() => {});
         return void (await this.reply(chat, S.published(label, arg)));
       }
       default:
