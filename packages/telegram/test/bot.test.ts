@@ -205,10 +205,12 @@ describe("approve flow", () => {
 
   it("p marks published", async () => {
     const t = setup();
-    t.store.add(item({ status: "approved" }));
+    t.store.add(item({ status: "approved", telegramMsgIds: [10, 20] }));
     await t.press("p|p_ab12|linkedin");
     expect(t.actions.log).toEqual(["published:p_ab12:linkedin"]);
     expect(t.sent().at(-1)).toContain("publicado no linkedin");
+    // ao marcar como publicado: 1a chamada apaga o card (mid=50), 2a apaga as mensagens manuais guardadas (ids 10 e 20)
+    expect(t.net.of("deleteMessages").map((c) => c.body.message_ids)).toEqual([[50], [10, 20]]);
   });
 
   it("handler error is reported and does not throw", async () => {
@@ -466,10 +468,13 @@ describe("review fixes", () => {
   it("outcome queued nao gera mensagem manual", async () => {
     const t = setup({ uiOver: {} });
     t.store.add(item({ draft: draft({ body: "texto" }) }));
-    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    t.actions.outcomes = [{ platform: "x", kind: "queued" }];
+    await t.press("a|p_ab12");
     // outcome queued nao deve gerar mensagem de manual
+    // Com filtro corrente (manual || failed): "queued" NAO e manual, nao ha mensagem manual
+    // Com filtro antigo (!= "buffer"): "queued" e incluido em manual, ha mensagem
     const sent = t.sent();
-    const hasManual = sent.some((s) => s.includes("postagem manual"));
+    const hasManual = sent.some((s) => s.includes("postagem manual") || s.includes("Postar manualmente"));
     expect(hasManual).toBe(false);
   });
 
