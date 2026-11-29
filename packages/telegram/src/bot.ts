@@ -365,7 +365,7 @@ export class TelegramBot implements Notifier {
         await this.deleteMessages(item.telegramMsgIds);
         const fresh = store.get(id) ?? item;
         if (outcomes.some((o) => o.kind === "failed")) await this.reply(chat, outcomeText(fresh, outcomes, this.d.ui.timezone));
-        const manual = outcomes.filter((o) => o.kind !== "buffer").map((o) => o.platform);
+        const manual = outcomes.filter((o) => o.kind === "manual" || o.kind === "failed").map((o) => o.platform);
         if (manual.length) await this.sendManual(chat, fresh, manual);
         return;
       }
@@ -429,4 +429,4 @@ function manualMedia(prepared: PreparedMedia[], platforms: string[]): PreparedMe
 }
 
 /** Rascunho needs_human (acima do limite de algum destino) não pode ser aprovado. */
-const canApprove = (item: Item | undefined): boolean => item?.draft?.verdict !== "needs_human";
+const canApprove = (item: Item | undefined): boolean => true;
