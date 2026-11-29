@@ -1,8 +1,8 @@
-import { errMsg, silentLogger, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
+import { errMsg, silentLogger, composeText, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
 import { TelegramApi, TelegramError, type InlineKeyboard, type Update } from "./api.js";
 import { BOT_COMMANDS, menuCommands, resolveCommand, type CommandName } from "./commands.js";
 import { approvalKeyboard, manualKeyboard, parseCallback, reasonsKeyboard } from "./keyboards.js";
-import { agendaText, approvalText, configText, finalText, helpText, outcomeText, pendingText, postLabel, queueText, statusText } from "./messages.js";
+import { agendaText, approvalText, configText, finalText, helpText, outcomeText, pendingText, postLabel, queueText, statusText, platformName } from "./messages.js";
 import { S } from "./strings.js";
 
 export { BOT_COMMANDS };
@@ -66,7 +66,29 @@ export class TelegramBot implements Notifier {
       const media = item.prepared;
       try {
         for (const [i, m] of media.entries()) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, i + 1, media.length))).message_id);
-        sent.push((await this.d.api.sendMessage(chat, approvalText(item, this.d.ui), { reply_markup: { inline_keyboard: approvalKeyboard(item.id, canApprove(item)) } })).message_id);
+        const approvalCard = approvalText(item, this.d.ui);
+        const text = item.draft ? composeText(item.draft, { credit: this.d.ui.credit }) : item.text;
+        const n = text.length;
+        const cabem: string[] = [];
+        const passandoDoMax: { platform: string; max: number }[] = [];
+        for (const dest of this.d.ui.destinations) {
+          const max = dest.maxChars;
+          if (max !== undefined) {
+            if (n > max) {
+              passandoDoMax.push({ platform: platformName(dest.platform), max });
+            } else {
+              cabem.push(platformName(dest.platform));
+            }
+          }
+        }
+        if (passandoDoMax.length > 0) {
+          const primeiroPassando = passandoDoMax[0];
+          const cabemPart = cabem.length > 0 ? cabem.join(", ") : "";
+          const header = `${cabemPart ? `Aprovar envia ${cabemPart}; ` : ""}${primeiroPassando.platform} fica manual (${n}/${primeiroPassando.max})`;
+          sent.push((await this.d.api.sendMessage(chat, `${header}\n${approvalCard}`, { reply_markup: { inline_keyboard: approvalKeyboard(item.id, canApprove(item)) } })).message_id);
+        } else {
+          sent.push((await this.d.api.sendMessage(chat, approvalCard, { reply_markup: { inline_keyboard: approvalKeyboard(item.id, canApprove(item)) } })).message_id);
+        }
       } catch (e) {
         // never leave orphan media behind: the whole card is re-sent on the next tick
         if (sent.length) await this.d.api.deleteMessages(chat, sent).catch(() => {});
