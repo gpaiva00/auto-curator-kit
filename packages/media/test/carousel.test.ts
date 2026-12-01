@@ -126,14 +126,23 @@ describe("brutalist pieces", () => {
     expect(pillSubject(undefined, brand)).not.toBe("Título qualquer");
   });
 
-  it("footer shows handle and counter; closing also shows the brand name", () => {
+  it("pill subject ignores platform names, in any case", () => {
+    for (const p of ["LinkedIn", "linkedin", "Threads", "Instagram", "X", "Twitter", "TikTok", "Facebook"]) {
+      expect(pillSubject(p, brand)).toBe(brand.name);
+    }
+  });
+
+  it("footer shows handle and counter; closing puts the name on the left and handle plus counter on the right", () => {
     const open = footerParts(2, 5, brand, { handle: "@marca" });
     expect(open.left).toContain("@marca");
     expect(open.right).toBe("2/5");
-    const close = footerParts(5, 5, brand, { handle: "@marca" }, true);
-    expect(close.left).toContain(brand.name);
-    expect(close.left).toContain("@marca");
-    expect(close.right).toBe("5/5");
+    const close = footerParts(6, 6, { ...brand, name: "Gabriel Paiva" }, { handle: "gpaiva" }, true);
+    expect(close).toEqual({ left: "Gabriel Paiva", right: "gpaiva · 6/6" });
+  });
+
+  it("closing does not repeat the name and omits an empty handle", () => {
+    expect(footerParts(5, 5, brand, { handle: brand.name }, true)).toEqual({ left: brand.name, right: "5/5" });
+    expect(footerParts(5, 5, { ...brand, handle: "" }, undefined, true)).toEqual({ left: brand.name, right: "5/5" });
   });
 
   it("long title and paragraph truncate only on word boundaries", async () => {

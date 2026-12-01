@@ -3,7 +3,8 @@ import type { Draft, Item, PrepareContext, PreparedMedia, Preparer } from "@auto
 import { errMsg } from "@auto-curator/contracts";
 import { resolveBrand } from "../render/brand.js";
 import { ffmpegAvailable } from "../render/ffmpeg.js";
-import { CAROUSEL_H, CAROUSEL_W, renderCarousel, renderMedia, resolveTemplate, type RenderInput } from "../render/index.js";
+import { renderMedia, resolveTemplate, type RenderInput } from "../render/index.js";
+import { renderCarouselMedia } from "./carousel.js";
 import { OriginalPreparer } from "./original.js";
 import { localizeMedia, type PreparerDeps } from "./localize.js";
 
@@ -36,24 +37,7 @@ export class RenderPreparer implements Preparer {
 
   /** 🧩 Carrossel: N slides 1080x1350 (Threads) + PDF (LinkedIn). Throws CarouselTooShortError below 5 slides. */
   async prepareCarousel(_item: Item, draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]> {
-    const brand = resolveBrand(ctx.profile, ctx.profileDir);
-    const { categoryTag } = readDraftExtra(draft);
-    const rendered = await renderCarousel({
-      brand,
-      headline: draft.headline,
-      body: draft.body,
-      subject: categoryTag || undefined,
-      footer: { handle: brand.handle, source: draft.sourceCredit },
-      outDir: path.join(ctx.outDir, "carrossel"),
-      slides: ctx.profile.media.carousel.slides,
-    });
-    const slides: PreparedMedia[] = rendered.slides.map((s) => ({
-      type: "image", localPath: s.path, platform: "threads", width: CAROUSEL_W, height: CAROUSEL_H, thirdParty: false,
-    }));
-    return [
-      ...slides,
-      { type: "document", localPath: rendered.pdfPath, platform: "linkedin", title: draft.headline.trim(), thumbnailPath: rendered.slides[0]!.path, thirdParty: false },
-    ];
+    return renderCarouselMedia(ctx.profile, ctx.profileDir, ctx.outDir, draft);
   }
 
   async prepare(item: Item, draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]> {

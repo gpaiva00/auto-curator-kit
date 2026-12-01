@@ -244,13 +244,24 @@ function cutAtWord(text: string, max: number): string {
   return out.replace(/[,;:\s]+$/, "");
 }
 
-/** Cover pill: the subject (max 28 chars, whole words, no ellipsis), else the brand name. Never the headline. */
+const PLATFORM_SUBJECTS = new Set(["linkedin", "threads", "instagram", "x", "twitter", "tiktok", "facebook"]);
+
+/** A platform name is never a subject (max 28 chars, whole words, no ellipsis). */
+export function isPlatformSubject(subject: string | undefined): boolean {
+  return PLATFORM_SUBJECTS.has((subject ?? "").trim().toLowerCase());
+}
+
+/** Cover pill: the subject, else the brand name. Never the headline, never a platform name. */
 export function pillSubject(subject: string | undefined, brand: ResolvedBrand): string {
-  const raw = sanitizeText((subject ?? "").trim() || brand.name || "");
+  const wanted = (subject ?? "").trim();
+  const raw = sanitizeText((wanted && !isPlatformSubject(wanted) ? wanted : brand.name) || "");
   return cutAtWord(raw, 28);
 }
 
-/** Footer parts: brand handle (plus name on the closing) on the left, "i/n" on the right. */
+/**
+ * Footer parts. Cover/body: handle or source on the left, "i/n" on the right.
+ * Closing: brand name on the left; right = handle (only when different from the name) plus "i/n".
+ */
 export function footerParts(
   index: number,
   total: number,
@@ -261,10 +272,12 @@ export function footerParts(
   const handle = (footer?.handle?.trim() || brand.handle || brand.name || "").trim();
   const source = footer?.source?.trim();
   const name = brand.name.trim();
-  const left = closing
-    ? [name, handle].filter(Boolean).join(" · ")
-    : [handle, source].filter(Boolean).join(" · ");
-  return { left, right: `${index}/${total}` };
+  const counter = `${index}/${total}`;
+  if (closing) {
+    const shownHandle = handle && handle.toLowerCase() !== name.toLowerCase() ? handle : "";
+    return { left: name, right: [shownHandle, counter].filter(Boolean).join(" · ") };
+  }
+  return { left: [handle, source].filter(Boolean).join(" · "), right: counter };
 }
 
 // ---------------------------------------------------------------- render
@@ -358,8 +371,8 @@ async function renderSlide(
     ], fonts, brand, s.index, total, footer);
   } else if (s.kind === "body") {
     const text = sanitizeText(s.text) || " ";
-    const opts = { width: BODY_INNER_W, maxLines: 8, lineHeight: 1.32, weight: 500 as const, letterSpacing: 0, fontName: DM_SANS, fonts };
-    let fit = await fitBrutalistText(text, { ...opts, sizes: [64, 60, 56, 52, 48] });
+    const opts = { width: BODY_INNER_W, maxLines: 10, lineHeight: 1.32, weight: 500 as const, letterSpacing: 0, fontName: DM_SANS, fonts };
+    let fit = await fitBrutalistText(text, { ...opts, sizes: [64, 60, 56, 52, 48, 44, 40] });
     if (fit.lines < 3) fit = await fitBrutalistText(text, { ...opts, sizes: [72, 68, 64] });
     const paragraph = h("div", {
       width: BODY_INNER_W, fontFamily: DM_SANS, fontWeight: 500, fontSize: fit.fontSize,

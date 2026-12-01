@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   KitError,
   PublishError,
+  silentLogger,
   type Draft,
   type Item,
   type PrepareContext,
@@ -13,6 +14,7 @@ import {
   type PublishResult,
   type Publisher,
 } from "@auto-curator/contracts";
+import { createPreparer } from "@auto-curator/media";
 import { App, StaticPromptProvider, dayKey } from "../src/index.js";
 import { setup } from "./helpers.js";
 
@@ -148,6 +150,21 @@ describe("🧩 Carrossel no App", () => {
     expect(t.notifier.notices.at(-1)).toBe("⚠️ Carrossel não gerado (boom). O post continua como está.");
     expect(t.notifier.approvals).toHaveLength(1);
   });
+
+  it("com media.strategy original o preparer real gera o carrossel pelo App", async () => {
+    const media = { strategy: "original", carousel: { enabled: true, slides: 5 } };
+    const preparer = createPreparer({ media } as never, { logger: silentLogger });
+    const t = setup({ preparer, profile: { ...perfil(), media } as never });
+    const id = await pendingItem(t);
+    t.store.setDraft(id, { ...t.store.get(id)!.draft!, body: BODY });
+    await t.app.generateCarousel(id);
+    const item = t.store.get(id)!;
+    expect(item.status).toBe("pending_approval");
+    expect(item.prepared.filter((m) => m.type === "image" && m.platform === "threads")).toHaveLength(5);
+    expect(item.prepared.filter((m) => m.type === "document" && m.platform === "linkedin")).toHaveLength(1);
+    expect(t.store.publicationsOf(id)).toHaveLength(0);
+    expect(t.notifier.approvals).toHaveLength(2);
+  }, 120000);
 
   it("item que não está em pending_approval é recusado", async () => {
     const t = setup({ preparer: fakePreparer(), profile: perfil() as never });
