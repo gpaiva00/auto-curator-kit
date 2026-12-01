@@ -101,14 +101,16 @@ export class TelegramApi {
     return this.upload<{ message_id: number }>("sendVideo", "video", path, fields);
   }
 
-  /** Sends one prepared file; a photo Telegram refuses (size/dimensions) falls back to a document so nothing is lost. */
+  /** Sends one prepared file; documents go straight to sendDocument, photos fall back to it when Telegram refuses. */
   async sendMedia(chatId: string, m: MediaFile, caption = ""): Promise<{ message_id: number }> {
+    const sendDoc = () => this.upload<{ message_id: number }>("sendDocument", "document", m.localPath, { chat_id: chatId, caption: clip(caption, MAX_CAPTION) });
+    if (m.type === "document") return sendDoc();
     const isVideo = m.type === "video" || VIDEO_EXT.has(extname(m.localPath).toLowerCase());
     if (isVideo) return this.sendVideo(chatId, m.localPath, caption, m);
     try {
       return await this.sendPhoto(chatId, m.localPath, caption);
     } catch {
-      return this.upload("sendDocument", "document", m.localPath, { chat_id: chatId, caption: clip(caption, MAX_CAPTION) });
+      return sendDoc();
     }
   }
 
@@ -120,7 +122,8 @@ export class TelegramApi {
     for (const [i, m] of files.entries()) {
       const name = `file${i}`;
       form.set(name, new Blob([await readFile(m.localPath)]), basename(m.localPath));
-      media.push({ type: m.type === "video" ? "video" : "photo", media: `attach://${name}`, ...(i === 0 && caption ? { caption: clip(caption, MAX_CAPTION) } : {}) });
+      const type = m.type === "video" ? "video" : m.type === "document" ? "document" : "photo";
+      media.push({ type, media: `attach://${name}`, ...(i === 0 && caption ? { caption: clip(caption, MAX_CAPTION) } : {}) });
     }
     form.set("media", JSON.stringify(media));
     return this.form<{ message_id: number }[]>("sendMediaGroup", form);

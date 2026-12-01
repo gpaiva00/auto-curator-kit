@@ -34,6 +34,24 @@ describe("TelegramApi", () => {
     expect(n.of("sendDocument")).toHaveLength(1);
   });
 
+  it("sendMedia: document goes straight to sendDocument, never sendPhoto", async () => {
+    const n = fakeFetch();
+    const api = new TelegramApi("T", n.f);
+    await api.sendMedia("1", { type: "document", localPath: tmpFile("carrossel.pdf") }, "cap");
+    expect(n.of("sendDocument")).toHaveLength(1);
+    expect(n.of("sendDocument")[0]!.form!.get("document")).toBeInstanceOf(Blob);
+    expect(n.of("sendPhoto")).toHaveLength(0);
+  });
+
+  it("sendMediaGroup: document keeps type document next to a photo", async () => {
+    const n = fakeFetch();
+    const api = new TelegramApi("T", n.f);
+    await api.sendMediaGroup("1", [{ type: "image", localPath: tmpFile("a.png") }, { type: "document", localPath: tmpFile("c.pdf") }], "cap");
+    const media = JSON.parse(n.of("sendMediaGroup")[0]!.form!.get("media") as string);
+    expect(media.map((m: any) => m.type)).toEqual(["photo", "document"]);
+    expect(media[1].media).toBe("attach://file1");
+  });
+
   it("sendMediaGroup, deleteMessages chunking, errors", async () => {
     const n = fakeFetch();
     const api = new TelegramApi("T", n.f);
