@@ -8,7 +8,7 @@ export class ImgbbHost implements MediaHost {
   readonly name = "imgbb";
   constructor(private readonly o: { apiKey: string; fetch?: typeof fetch }) {}
 
-  supports(kind: "image" | "video"): boolean {
+  supports(kind: "image" | "video" | "document"): boolean {
     return kind === "image";
   }
 
@@ -30,6 +30,7 @@ const TYPES: Record<string, string> = {
   ".webp": "image/webp",
   ".mp4": "video/mp4",
   ".mov": "video/quicktime",
+  ".pdf": "application/pdf",
 };
 
 const sha256 = (d: string | Buffer) => createHash("sha256").update(d).digest("hex");
@@ -55,7 +56,7 @@ export class R2Host implements MediaHost {
   readonly name = "r2";
   constructor(private readonly o: R2Options) {}
 
-  supports(_kind: "image" | "video"): boolean {
+  supports(_kind: "image" | "video" | "document"): boolean {
     return true;
   }
 

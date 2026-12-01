@@ -46,8 +46,12 @@ export type Media = z.infer<typeof Media>;
 
 /** What the prepare step produced for Telegram and the publishers. */
 export const PreparedMedia = z.object({
-  type: z.enum(["image", "video"]),
+  type: z.enum(["image", "video", "document"]),
   localPath: z.string(),
+  /** Document title sent to the host (Buffer requires it). */
+  title: z.string().optional(),
+  /** Local PNG cover for a document. Buffer requires a thumbnail URL built from this file. */
+  thumbnailPath: z.string().optional(),
   /** Optional per-destination variant ("instagram", "tiktok"...). Missing = every destination. */
   platform: z.string().optional(),
   width: z.number().int().positive().optional(),

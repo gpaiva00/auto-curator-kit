@@ -51,6 +51,11 @@ interface GqlEnvelope<T> {
   errors?: { message: string }[];
 }
 
+type BufferAsset =
+  | { image: { url: string } }
+  | { video: { url: string } }
+  | { document: { url: string; thumbnailUrl: string; title: string } };
+
 /** Envvar that holds the channel of a platform: BUFFER_CHANNEL_<PLATFORM>. */
 export const channelEnvName = (platform: string): string => `BUFFER_CHANNEL_${platform.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
 
@@ -81,8 +86,17 @@ export class BufferPublisher implements Publisher {
     }
     const channelId = await this.channelFor(platform);
 
-    const assets: { type: PreparedMedia["type"]; url: string }[] = [];
-    for (const m of plan.attach) assets.push({ type: m.type, url: await this.upload(m) });
+    const assets: BufferAsset[] = [];
+    for (const m of plan.attach) {
+      if (m.type === "document") {
+        const url = await this.uploadPath(m.localPath);
+        const thumbnailUrl = await this.uploadPath(m.thumbnailPath!);
+        assets.push({ document: { url, thumbnailUrl, title: m.title! } });
+      } else {
+        const url = await this.uploadPath(m.localPath);
+        assets.push(m.type === "video" ? { video: { url } } : { image: { url } });
+      }
+    }
 
     const input: Record<string, unknown> = {
       channelId,
@@ -90,10 +104,10 @@ export class BufferPublisher implements Publisher {
       schedulingType: "automatic",
       mode: mode === "now" ? "shareNow" : "addToQueue",
       needsApproval: false,
-      assets: assets.map((a) => (a.type === "video" ? { video: { url: a.url } } : { image: { url: a.url } })),
+      assets,
       ...(mode === "draft" ? { saveToDraft: true } : {}),
     };
-    const metadata = metadataFor(platform, assets[0]?.type, req.firstComment);
+    const metadata = metadataFor(platform, plan.attach[0]?.type, req.firstComment);
     if (metadata) input.metadata = metadata;
 
     const data = await this.gql<{ createPost?: { post?: { id?: string }; message?: string } }>(CREATE_POST, { input });
@@ -108,13 +122,19 @@ export class BufferPublisher implements Publisher {
     const eligible = req.media;
     const host = this.o.mediaHost;
     if (!host) return { attach: [], dropped: eligible.length };
-    const attach = eligible.filter((m) => host.supports(m.type));
+    const platform = req.destination.platform;
+    const attach = eligible.filter((m) => {
+      if (!host.supports(m.type)) return false;
+      // Buffer needs document + cover + title; this phase attaches documents to LinkedIn only.
+      if (m.type === "document") return platform === "linkedin" && Boolean(m.title?.trim()) && Boolean(m.thumbnailPath);
+      return true;
+    });
     return { attach, dropped: eligible.length - attach.length };
   }
 
-  private async upload(m: PreparedMedia): Promise<string> {
+  private async uploadPath(localPath: string): Promise<string> {
     try {
-      return await this.o.mediaHost!.upload(m.localPath);
+      return await this.o.mediaHost!.upload(localPath);
     } catch (e) {
       throw new PublishError(`Buffer: falha ao enviar a mídia para o host (${errMsg(e)})`);
     }

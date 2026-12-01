@@ -120,7 +120,7 @@ export interface Publisher {
 /** Turns a local file into a public URL a provider can fetch (R2, imgbb...). */
 export interface MediaHost {
   readonly name: string;
-  supports(kind: "image" | "video"): boolean;
+  supports(kind: "image" | "video" | "document"): boolean;
   upload(localPath: string): Promise<string>;
 }
 

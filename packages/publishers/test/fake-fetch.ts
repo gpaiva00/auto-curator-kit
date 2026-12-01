@@ -53,6 +53,14 @@ export const dest = (o: Partial<Destination> = {}) => DestinationSchema.parse({ 
 
 export const photo = (name = "a.jpg", platform?: string): PreparedMedia => ({ type: "image", localPath: `/tmp/${name}`, thirdParty: false, ...(platform ? { platform } : {}) });
 export const clip = (name = "v.mp4"): PreparedMedia => ({ type: "video", localPath: `/tmp/${name}`, thirdParty: false });
+export const documentMedia = (over: Partial<PreparedMedia> = {}): PreparedMedia => ({
+  type: "document",
+  localPath: "/tmp/carrossel.pdf",
+  title: "Carrossel",
+  thumbnailPath: "/tmp/cover.png",
+  thirdParty: false,
+  ...over,
+});
 
 export function req(o: Partial<PublishRequest> & { destination?: Destination } = {}): PublishRequest {
   return { item: item(), destination: dest(), text: "texto do post", media: [], ...o };

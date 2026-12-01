@@ -24,7 +24,7 @@ export interface Update {
 }
 
 export interface MediaFile {
-  type: "image" | "video";
+  type: "image" | "video" | "document";
   localPath: string;
   width?: number;
   height?: number;

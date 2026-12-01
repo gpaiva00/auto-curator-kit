@@ -31,11 +31,19 @@ describe("R2Host", () => {
     expect(h.authorization).not.toContain("secret");
   });
 
-  it("supports images and video, and surfaces HTTP errors", async () => {
+  it("supports images, video and documents, and surfaces HTTP errors", async () => {
     const host = r2(fakeFetch(() => new Response("no", { status: 403 })).fetch);
     expect(host.supports("image")).toBe(true);
     expect(host.supports("video")).toBe(true);
+    expect(host.supports("document")).toBe(true);
     await expect(host.upload(file("a.jpg", "x"))).rejects.toThrow("HTTP 403");
+  });
+
+  it("uploads a PDF with content-type application/pdf", async () => {
+    const { fetch, calls } = fakeFetch(() => new Response(null, { status: 200 }));
+    const url = await r2(fetch).upload(file("carrossel.pdf", "pdf-bytes"));
+    expect(url).toMatch(/^https:\/\/m\.test\/[0-9a-f]{24}\.pdf$/);
+    expect(calls[0]!.headers["content-type"]).toBe("application/pdf");
   });
 
   it("remove tolerates a missing object", async () => {
@@ -52,6 +60,7 @@ describe("ImgbbHost", () => {
     expect(calls[0]!.url).toBe("https://api.imgbb.com/1/upload?key=KEY");
     expect(host.supports("image")).toBe(true);
     expect(host.supports("video")).toBe(false);
+    expect(host.supports("document")).toBe(false);
   });
 
   it("errors on HTTP failure and on a response without url", async () => {

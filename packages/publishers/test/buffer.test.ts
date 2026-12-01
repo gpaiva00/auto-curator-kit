@@ -1,7 +1,7 @@
 import { PublishError } from "@auto-curator/contracts";
 import { describe, expect, it } from "vitest";
 import { BufferPublisher } from "../src/buffer.js";
-import { bufferRoute, clip, dest, fakeFetch, imageHost, json, photo, req } from "./fake-fetch.js";
+import { bufferRoute, clip, dest, documentMedia, fakeFetch, imageHost, json, photo, req } from "./fake-fetch.js";
 
 const twoChannels = { o1: [{ id: "tw1", service: "twitter" }, { id: "li1", service: "linkedin" }] };
 
@@ -125,6 +125,41 @@ describe("BufferPublisher: media", () => {
     const { fetch, calls } = fakeFetch(bufferRoute({}));
     await new BufferPublisher({ apiKey: "K", channels: { tiktok: "tt1" }, fetch, mediaHost: host }).publish(req({ destination: dest({ platform: "tiktok" }), media: [clip()] }));
     expect(calls.at(-1)!.body.variables.input).toMatchObject({ channelId: "tt1", metadata: { tiktok: { isAiGenerated: false } } });
+  });
+
+  it("document on linkedin: uploads the PDF and cover, sends document with title and thumbnailUrl", async () => {
+    const host: ReturnType<typeof imageHost> = { ...imageHost(), supports: () => true };
+    const { fetch, calls } = fakeFetch(bufferRoute({}));
+    const r = await new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch, mediaHost: host }).publish(
+      req({ destination: dest({ platform: "linkedin" }), media: [documentMedia()] }),
+    );
+    expect(host.uploads).toEqual(["/tmp/carrossel.pdf", "/tmp/cover.png"]);
+    expect(calls.at(-1)!.body.variables.input.assets).toEqual([
+      { document: { url: "https://cdn.test/carrossel.pdf", thumbnailUrl: "https://cdn.test/cover.png", title: "Carrossel" } },
+    ]);
+    expect(r).not.toHaveProperty("droppedMedia");
+  });
+
+  it("document without a cover or a title is dropped and counted", async () => {
+    const host: ReturnType<typeof imageHost> = { ...imageHost(), supports: () => true };
+    const { fetch, calls } = fakeFetch(bufferRoute({}));
+    const r = await new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch, mediaHost: host }).publish(
+      req({ destination: dest({ platform: "linkedin" }), media: [documentMedia({ thumbnailPath: undefined }), documentMedia({ title: "  " })] }),
+    );
+    expect(r.droppedMedia).toBe(2);
+    expect(calls.at(-1)!.body.variables.input.assets).toEqual([]);
+    expect(host.uploads).toEqual([]);
+  });
+
+  it("document outside linkedin is dropped and counted", async () => {
+    const host: ReturnType<typeof imageHost> = { ...imageHost(), supports: () => true };
+    const { fetch, calls } = fakeFetch(bufferRoute({}));
+    const r = await new BufferPublisher({ apiKey: "K", channels: { threads: "th1" }, fetch, mediaHost: host }).publish(
+      req({ destination: dest({ platform: "threads" }), media: [documentMedia()] }),
+    );
+    expect(r.droppedMedia).toBe(1);
+    expect(calls.at(-1)!.body.variables.input.assets).toEqual([]);
+    expect(host.uploads).toEqual([]);
   });
 
   it("tiktok without a video is refused before any call to Buffer", async () => {
