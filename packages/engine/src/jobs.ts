@@ -60,7 +60,7 @@ export interface IngestResult {
 
 /** Two browser failures worth a Telegram notice; RATE_LIMITED is transient and generic errors stay in the log. */
 const INGEST_ALERT_REASONS: Record<string, string> = {
-  BROWSER_AUTH_REQUIRED: "o X pediu login; abra o Chrome dedicado e entre com a conta secundária.",
+  BROWSER_AUTH_REQUIRED: "a página pediu login; abra o Chrome dedicado e entre com a conta secundária.",
   BROWSER_NOT_AVAILABLE: "o Chrome dedicado não está aberto; rode scripts/chrome-reader.sh e entre com a conta secundária.",
 };
 const INGEST_ALERT_MS = 24 * 60 * 60 * 1000;
