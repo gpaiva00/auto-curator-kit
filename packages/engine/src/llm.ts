@@ -88,11 +88,12 @@ export function extractJson(text: string): unknown {
   return JSON.parse(t.slice(s, e + 1));
 }
 
-/** Errors that justify trying the next model. Budget and bad-output problems never do; a missing key just skips that provider. */
+/** Errors that justify trying the next model. Budget never does; bad output after repair and a bad key/model do. */
 export function isFallbackable(e: unknown): boolean {
-  if (e instanceof BudgetExceededError || e instanceof LlmOutputError) return false;
-  if (e instanceof MissingApiKeyError) return true;
-  if (e instanceof LlmHttpError) return e.status === 400 || e.status === 402 || e.status === 429 || e.status >= 500;
+  if (e instanceof BudgetExceededError) return false;
+  if (e instanceof MissingApiKeyError || e instanceof LlmOutputError) return true;
+  // 401/403 = chave errada ou revogada; 404 = modelo removido do catálogo do provider: o próximo tem chave e modelo próprios.
+  if (e instanceof LlmHttpError) return [400, 401, 402, 403, 404, 429].includes(e.status) || e.status >= 500;
   return true; // network / timeout
 }
 
@@ -201,20 +202,23 @@ export class LlmClient implements LlmPort {
       { role: "system", content: wrap ? req.system + ARRAY_WRAP_NOTE : req.system },
       { role: "user", content: req.user },
     ];
-    const first = await this.chat(role, messages, req.label);
-    const r1 = this.tryParse(first.content, req.schema);
-    if (r1.ok) return { value: r1.value, costBRL: first.cost, model: first.model };
+    // Each provider gets the call and at most one repair; an exhausted repair raises LlmOutputError, which moves to the next provider.
+    return this.withChain(role, messages, async (rc, label, hasNext) => {
+      const first = await this.chatWith(role, rc, messages, label, hasNext);
+      const r1 = this.tryParse(first.content, req.schema);
+      if (r1.ok) return { value: r1.value, costBRL: first.cost, model: first.model };
 
-    this.log.warn(`LLM ${role}: saída inválida, tentando um reparo`, r1.error);
-    const repair: Msg[] = [
-      ...messages,
-      { role: "assistant", content: first.content },
-      { role: "user", content: `Your previous output was not valid. Problem: ${r1.error}\nReturn ONLY the corrected JSON, no prose, no code fences, following the exact schema and rules from the system message.` },
-    ];
-    const second = await this.chat(role, repair, req.label ? `${req.label}:repair` : "repair");
-    const r2 = this.tryParse(second.content, req.schema);
-    if (r2.ok) return { value: r2.value, costBRL: first.cost + second.cost, model: second.model };
-    throw new LlmOutputError(`LLM ${role} devolveu JSON inválido após o reparo: ${r2.error}`, second.content);
+      this.log.warn(`LLM ${role}: saída inválida, tentando um reparo`, r1.error);
+      const repair: Msg[] = [
+        ...messages,
+        { role: "assistant", content: first.content },
+        { role: "user", content: `Your previous output was not valid. Problem: ${r1.error}\nReturn ONLY the corrected JSON, no prose, no code fences, following the exact schema and rules from the system message.` },
+      ];
+      const second = await this.chatWith(role, rc, repair, label ? `${label}:repair` : "repair", hasNext);
+      const r2 = this.tryParse(second.content, req.schema);
+      if (r2.ok) return { value: r2.value, costBRL: first.cost + second.cost, model: second.model };
+      throw new LlmOutputError(`LLM ${role} devolveu JSON inválido após o reparo: ${r2.error}`, second.content);
+    }, req.label);
   }
 
   private tryParse<T>(text: string, schema: ZodType<T, any, any>): { ok: true; value: T } | { ok: false; error: string } {
@@ -229,8 +233,16 @@ export class LlmClient implements LlmPort {
     return { ok: false, error: r.error.issues.slice(0, 8).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ") };
   }
 
-  /** Primary model first; on 402/429/5xx/network failure (not budget, not bad output) the fallbacks answer, in order. */
-  private async chat(role: LlmRole, messages: Msg[], label?: string): Promise<ChatResult> {
+  /**
+   * Runs `attempt` on the primary and then each fallback, moving on only for isFallbackable errors.
+   * A provider that exhausts its repair raises LlmOutputError, so the next provider gets the original messages.
+   */
+  private async withChain<T>(
+    role: LlmRole,
+    messages: Msg[],
+    attempt: (rc: ProviderCfg, label: string | undefined, hasNext: boolean) => Promise<T>,
+    label?: string,
+  ): Promise<T> {
     // só providers com chave; nunca se tenta um provider sem chave
     const active = resolveRoleChain(this.d.models, this.env)[role];
     if (!active.active.length) throw new MissingApiKeyError(role, active.acceptedEnvs.join(" ou "));
@@ -239,7 +251,7 @@ export class LlmClient implements LlmPort {
     let lastErr: unknown;
     for (const [i, m] of chain.entries()) {
       try {
-        return await this.chatWith(role, m, messages, i === 0 ? label : label ? `${label}:fallback${i}` : `fallback${i}`, i + 1 < chain.length);
+        return await attempt(m, i === 0 ? label : label ? `${label}:fallback${i}` : `fallback${i}`, i + 1 < chain.length);
       } catch (e) {
         lastErr = e;
         const next = chain[i + 1];

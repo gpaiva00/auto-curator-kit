@@ -92,3 +92,27 @@ describe("teto de gasto: o kit tenta o fallback que couber", () => {
     expect(store.monthSpendBRL()).toBeCloseTo(costBRL(deepseek, m.usdBrl, 10, 5), 10);
   });
 });
+
+describe("JSON inválido percorre a cadeia até o provider que responde", () => {
+  it("inválido em groq e deepseek, válido em openrouter: tenta 2x cada um e 1x o terceiro", async () => {
+    const urls: string[] = [];
+    const fetch: typeof globalThis.fetch = (async (url: string) => {
+      urls.push(url);
+      return url.startsWith("https://openrouter.ai") ? ok('{"n":3}') : ok("nope");
+    }) as typeof fetch;
+    const c = new LlmClient({
+      models: models(50),
+      store: new Store(":memory:"),
+      env: { GROQ_API_KEY: "g", DEEPSEEK_API_KEY: "d", OPENROUTER_API_KEY: "o" },
+      fetch,
+      sleep: async () => {},
+      maxRetries: 0,
+    });
+    const r = await c.json({ role: "triage", system: "s", user: "u", schema });
+    expect(r.value).toEqual({ n: 3 });
+    expect(r.model).toBe("modelo-openrouter");
+    expect(urls.filter((u) => u.startsWith("https://api.groq.com"))).toHaveLength(2);
+    expect(urls.filter((u) => u.startsWith("https://api.deepseek.com"))).toHaveLength(2);
+    expect(urls.filter((u) => u.startsWith("https://openrouter.ai"))).toHaveLength(1);
+  });
+});

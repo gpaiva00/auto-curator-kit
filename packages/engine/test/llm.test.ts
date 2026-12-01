@@ -43,7 +43,8 @@ describe("llm", () => {
     expect((await ok.c.json({ role: "curator", system: "s", user: "u", schema })).value.n).toBe(3);
     expect(n).toBe(2);
     n = 0;
-    const bad = client((async () => (n++, reply("nope"))) as typeof fetch);
+    // without a fallback the chain ends on the primary after the repair
+    const bad = client((async () => (n++, reply("nope"))) as typeof fetch, models(10, false));
     await expect(bad.c.json({ role: "curator", system: "s", user: "u", schema })).rejects.toBeInstanceOf(LlmOutputError);
     expect(n).toBe(2);
   });
