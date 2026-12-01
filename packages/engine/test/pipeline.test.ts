@@ -167,6 +167,29 @@ describe("pipeline with fakes", () => {
     expect(t.notifier.notices).toHaveLength(0);
   });
 
+  it("two sources failing in the same ingest produce one aggregated message", async () => {
+    const a = new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") });
+    const b = new FakeSource("instagram-secundario", [], { fail: new KitError("fechado", "BROWSER_NOT_AVAILABLE") });
+    const t = setup({ sources: [a, b] });
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    expect(t.notifier.notices[0]).toContain("Ingest com 2 fontes com falha:");
+    expect(t.notifier.notices[0]).toContain("Fonte x-feed:");
+    expect(t.notifier.notices[0]).toContain("Fonte instagram-secundario:");
+  });
+
+  it("persistent failure notifies again only after 24h", async () => {
+    const t = setup({ sources: [new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") })] });
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    t.clock.advanceMs(60 * 60 * 1000);
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    t.clock.advanceMs(24 * 60 * 60 * 1000);
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(2);
+  });
+
   it("regenerate re-runs the curator with feedback and re-sends; reprepare re-sends", async () => {
     const llm = new FakeLlm({ curator: [okDraft({ headline: "v1" }), okDraft({ headline: "v2" })] });
     const t = setup({ llm });
