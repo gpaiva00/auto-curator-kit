@@ -72,6 +72,8 @@ export interface PrepareContext {
 export interface Preparer {
   readonly strategy: "render" | "original" | "none";
   prepare(item: Item, draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]>;
+  /** Optional: renders a carousel (slides + PDF). Profiles whose preparer cannot do it have no 🧩 button. */
+  prepareCarousel?(item: Item, draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]>;
 }
 
 /** Downloads media behind a public URL (yt-dlp...). Optional everywhere. */
@@ -157,6 +159,8 @@ export interface Publication {
   status: "queued" | "scheduled" | "published" | "failed" | "manual";
   scheduledAt: string | null;
   error: string | null;
+  /** Nota informativa (ex.: carrossel recusado e o post saiu como texto); não é erro. */
+  note: string | null;
   createdAt: string;
 }
 

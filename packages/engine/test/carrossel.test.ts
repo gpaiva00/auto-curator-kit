@@ -1,9 +1,19 @@
 import { mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { PublishError, type PreparedMedia, type PublishRequest, type PublishResult, type Publisher } from "@auto-curator/contracts";
-import { App, StaticPromptProvider } from "../src/index.js";
-import { FakeLlm, okDraft } from "../src/testing.js";
+import {
+  KitError,
+  PublishError,
+  type Draft,
+  type Item,
+  type PrepareContext,
+  type PreparedMedia,
+  type Preparer,
+  type PublishRequest,
+  type PublishResult,
+  type Publisher,
+} from "@auto-curator/contracts";
+import { App, StaticPromptProvider, dayKey } from "../src/index.js";
 import { setup } from "./helpers.js";
 
 const BODY = [
@@ -23,6 +33,35 @@ const perfil = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** Preparer falso: sem prepareCarousel quando carousel=false; `fail` simula erro no preparo. */
+function fakePreparer(opts: { carousel?: boolean; slides?: number; fail?: Error } = {}) {
+  const p: Preparer & { carouselCalls: number } = {
+    strategy: "none",
+    carouselCalls: 0,
+    async prepare(): Promise<PreparedMedia[]> {
+      return [];
+    },
+  };
+  if (opts.carousel !== false) {
+    p.prepareCarousel = async (_item: Item, draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]> => {
+      p.carouselCalls++;
+      if (opts.fail) throw opts.fail;
+      const dir = join(ctx.outDir, "carrossel");
+      mkdirSync(dir, { recursive: true });
+      const n = opts.slides ?? 6;
+      const slides: PreparedMedia[] = Array.from({ length: n }, (_, i) => {
+        const file = join(dir, `slide-${i + 1}.png`);
+        writeFileSync(file, "png");
+        return { type: "image", localPath: file, platform: "threads", width: 1080, height: 1350, thirdParty: false };
+      });
+      const pdf = join(dir, "carrossel.pdf");
+      writeFileSync(pdf, "pdf");
+      return [...slides, { type: "document", localPath: pdf, platform: "linkedin", title: draft.headline.trim(), thumbnailPath: slides[0]!.localPath, thirdParty: false }];
+    };
+  }
+  return p;
+}
+
 /** Publicador roteirizado: `script(n)` pode lançar na n-ésima chamada. */
 class ScriptedPublisher implements Publisher {
   readonly name = "buffer";
@@ -39,16 +78,16 @@ function appWith(t: ReturnType<typeof setup>, pub: Publisher): App {
   return new App({ bundle: t.bundle, store: t.store, llm: t.llm, prompts: new StaticPromptProvider(), sources: [], preparer: t.preparer, publishers: { buffer: pub }, notifier: t.notifier, clock: t.clock });
 }
 
-async function pendingItem(t: ReturnType<typeof setup>, body = BODY): Promise<string> {
+async function pendingItem(t: ReturnType<typeof setup>): Promise<string> {
   const a = (await t.app.addManual("texto manual para o carrossel de teste"))!.item!;
   await t.app.runPipeline();
-  t.store.setDraft(a.id, { ...t.store.get(a.id)!.draft!, body });
   return a.id;
 }
 
 describe("🧩 Carrossel no App", () => {
-  it("gera N imagens e 1 PDF, não publica e volta o item para pending_approval", async () => {
-    const t = setup({ llm: new FakeLlm({ curator: okDraft({ body: BODY }) }), profile: perfil() as never });
+  it("gera N imagens e 1 PDF via preparer, não publica e volta o item para pending_approval", async () => {
+    const preparer = fakePreparer({ slides: 6 });
+    const t = setup({ preparer, profile: perfil() as never });
     const id = await pendingItem(t);
     await t.app.generateCarousel(id);
 
@@ -60,50 +99,58 @@ describe("🧩 Carrossel no App", () => {
     expect(docs).toHaveLength(1);
     expect(images.every((m) => m.platform === "threads" && m.width === 1080 && m.height === 1350)).toBe(true);
     expect(docs[0]).toMatchObject({ platform: "linkedin", title: item.draft!.headline.trim(), thumbnailPath: images[0]!.localPath });
-    for (const m of item.prepared) expect(existsSync(m.localPath)).toBe(true);
+    expect(item.prepared.every((m) => existsSync(m.localPath))).toBe(true);
+    expect(item.prepared.every((m) => m.localPath.startsWith(join(t.bundle.dataDir, "media", id, "carrossel")))).toBe(true);
     expect(t.store.publicationsOf(id)).toHaveLength(0);
     expect(t.notifier.approvals).toHaveLength(2); // card inicial + card com o carrossel
     expect(t.notifier.notices).toHaveLength(0);
-  }, 120000);
+  });
 
   it("gerar de novo substitui a lista preparada e não acumula arquivo nem publication", async () => {
-    const t = setup({ llm: new FakeLlm({ curator: okDraft({ body: BODY }) }), profile: perfil() as never });
+    const t = setup({ preparer: fakePreparer({ slides: 6 }), profile: perfil() as never });
     const id = await pendingItem(t);
     await t.app.generateCarousel(id);
     const first = t.store.get(id)!.prepared.map((m) => m.localPath);
     await t.app.generateCarousel(id);
-    const again = t.store.get(id)!.prepared;
-    expect(again.map((m) => m.localPath)).toEqual(first);
+    expect(t.store.get(id)!.prepared.map((m) => m.localPath)).toEqual(first);
     const dir = join(t.bundle.dataDir, "media", id, "carrossel");
     expect(readdirSync(dir).sort()).toEqual(["carrossel.pdf", "slide-1.png", "slide-2.png", "slide-3.png", "slide-4.png", "slide-5.png", "slide-6.png"]);
     expect(t.store.publicationsOf(id)).toHaveLength(0);
-  }, 120000);
+  });
 
-  it("texto curto não gera nada e avisa com o total derivado", async () => {
-    const t = setup({ llm: new FakeLlm({ curator: okDraft({ body: "Curto." }) }), profile: perfil() as never });
-    const id = await pendingItem(t, "Curto.");
+  it("texto curto (CAROUSEL_TOO_SHORT) avisa com a mensagem do erro e mantém o prepared", async () => {
+    const preparer = fakePreparer({ fail: new KitError("Carrossel derivado com 2 slides; o mínimo é 5", "CAROUSEL_TOO_SHORT") });
+    const t = setup({ preparer, profile: perfil() as never });
+    const id = await pendingItem(t);
     const antes = t.store.get(id)!.prepared;
     await t.app.generateCarousel(id);
     expect(t.store.get(id)!.prepared).toEqual(antes);
-    expect(t.notifier.notices.at(-1)).toBe("⚠️ Texto curto para carrossel: deu 2 slides, o mínimo é 5. O post segue como está.");
+    expect(t.notifier.notices.at(-1)).toBe("⚠️ Carrossel derivado com 2 slides; o mínimo é 5. O post segue como está.");
     expect(t.notifier.approvals).toHaveLength(1);
   });
 
-  it("erro de render mantém o prepared e avisa", async () => {
-    const t = setup({ llm: new FakeLlm({ curator: okDraft({ body: BODY }) }), profile: perfil() as never });
+  it("preparer sem prepareCarousel avisa que o carrossel não está disponível", async () => {
+    const t = setup({ preparer: fakePreparer({ carousel: false }), profile: perfil() as never });
     const id = await pendingItem(t);
     const antes = t.store.get(id)!.prepared;
-    const outDir = join(t.bundle.dataDir, "media", id, "carrossel");
-    mkdirSync(join(t.bundle.dataDir, "media", id), { recursive: true });
-    writeFileSync(outDir, "sou um arquivo, não uma pasta");
     await t.app.generateCarousel(id);
     expect(t.store.get(id)!.prepared).toEqual(antes);
-    expect(t.notifier.notices.at(-1)).toMatch(/^⚠️ Carrossel não gerado \(.+\)\. O post continua como está\.$/);
+    expect(t.notifier.notices.at(-1)).toBe("⚠️ Carrossel indisponível neste perfil.");
+    expect(t.notifier.approvals).toHaveLength(1);
+  });
+
+  it("erro de preparo mantém o prepared e avisa", async () => {
+    const t = setup({ preparer: fakePreparer({ fail: new Error("boom") }), profile: perfil() as never });
+    const id = await pendingItem(t);
+    const antes = t.store.get(id)!.prepared;
+    await t.app.generateCarousel(id);
+    expect(t.store.get(id)!.prepared).toEqual(antes);
+    expect(t.notifier.notices.at(-1)).toBe("⚠️ Carrossel não gerado (boom). O post continua como está.");
     expect(t.notifier.approvals).toHaveLength(1);
   });
 
   it("item que não está em pending_approval é recusado", async () => {
-    const t = setup({ llm: new FakeLlm({ curator: okDraft({ body: BODY }) }), profile: perfil() as never });
+    const t = setup({ preparer: fakePreparer(), profile: perfil() as never });
     const id = await pendingItem(t);
     t.store.transition(id, "approved");
     await expect(t.app.generateCarousel(id)).rejects.toThrow(/já está em approved/);
@@ -121,7 +168,7 @@ describe("fallback de carrossel no publish", () => {
     return a.id;
   }
 
-  it("PublishError não fatal recusa o carrossel: tenta de novo sem mídia e registra a nota", async () => {
+  it("PublishError não fatal recusa o carrossel: tenta de novo sem mídia, grava note e error fica NULL", async () => {
     const t = setup({ profile: { ...perfil(), destinations: [{ platform: "linkedin", publisher: "buffer", mode: "draft" }] } as never });
     const id = await approved(t, [doc]);
     const pub = new ScriptedPublisher((n) => {
@@ -132,9 +179,22 @@ describe("fallback de carrossel no publish", () => {
     expect(pub.calls[1]!.media).toEqual([]);
     expect(pub.calls[1]!.text).toBe(pub.calls[0]!.text);
     expect(out[0]).toMatchObject({ platform: "linkedin", kind: "buffer" });
-    expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "scheduled", error: "carrossel recusado; saiu como texto" });
+    expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "scheduled", error: null, note: "carrossel recusado; saiu como texto" });
+    expect(t.store.publicationsOnDay("linkedin", dayKey(t.clock.now(), t.bundle.profile.timezone))).toBe(1);
     expect(t.notifier.notices).toContain("⚠️ LinkedIn: o carrossel foi recusado (LinkedIn recusou o documento). O post saiu como texto.");
     expect(t.store.get(id)!.status).toBe("published");
+  });
+
+  it("se a segunda tentativa também falhar, a publication fica failed com error e sem note", async () => {
+    const t = setup({ profile: { ...perfil(), destinations: [{ platform: "linkedin", publisher: "buffer", mode: "draft" }] } as never });
+    const id = await approved(t, [doc]);
+    const pub = new ScriptedPublisher(() => {
+      throw new PublishError("Buffer: recusado de novo");
+    });
+    const out = await appWith(t, pub).approve(id);
+    expect(pub.calls).toHaveLength(2);
+    expect(out[0]).toMatchObject({ platform: "linkedin", kind: "failed" });
+    expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "failed", error: "Buffer: recusado de novo", note: null });
   });
 
   it("slides de Threads também caem para texto quando o carrossel é recusado", async () => {
@@ -189,7 +249,7 @@ describe("fallback de carrossel no publish", () => {
     expect(await appWith(t, pub).releaseDue()).toBe("fila: 1 enviado(s), 0 com falha");
     expect(pub.calls).toHaveLength(2);
     expect(pub.calls[1]!.media).toEqual([]);
-    expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "scheduled", error: "carrossel recusado; saiu como texto" });
+    expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "scheduled", error: null, note: "carrossel recusado; saiu como texto" });
     expect(t.notifier.notices).toContain("⚠️ LinkedIn: o carrossel foi recusado (documento recusado na fila). O post saiu como texto.");
   });
 });

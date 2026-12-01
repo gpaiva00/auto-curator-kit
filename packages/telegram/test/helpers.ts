@@ -39,6 +39,7 @@ export const publication = (itemId: string, platform: string, status: Publicatio
   status,
   scheduledAt: null,
   error: null,
+  note: null,
   createdAt: "2026-11-01T00:00:00Z",
 });
 

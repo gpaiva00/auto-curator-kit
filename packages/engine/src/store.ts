@@ -110,6 +110,11 @@ CREATE TABLE job_runs (
   error TEXT
 );`,
   },
+  {
+    id: 2,
+    name: "publication_note",
+    sql: `ALTER TABLE publications ADD COLUMN note TEXT;`,
+  },
 ];
 
 export function openDb(path: string): Db {
@@ -185,6 +190,7 @@ const toPublication = (r: Row): Publication => ({
   status: r.status as Publication["status"],
   scheduledAt: (r.scheduled_at as string | null) ?? null,
   error: (r.error as string | null) ?? null,
+  note: (r.note as string | null) ?? null,
   createdAt: r.created_at as string,
 });
 
@@ -380,11 +386,11 @@ export class Store implements StorePort {
     this.touch("INSERT INTO approvals (item_id, action, reason, at) VALUES (?,?,?,?)", id, action, reason ?? null, this.now());
   }
 
-  addPublication(p: { itemId: string; platform: string; publisher: string; status: Publication["status"]; externalId?: string; mode?: string; scheduledAt?: string; error?: string }): Publication {
+  addPublication(p: { itemId: string; platform: string; publisher: string; status: Publication["status"]; externalId?: string; mode?: string; scheduledAt?: string; error?: string; note?: string }): Publication {
     const id = newId("p_");
     this.touch(
-      "INSERT INTO publications (id, item_id, platform, publisher, external_id, mode, status, scheduled_at, error, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-      id, p.itemId, p.platform, p.publisher, p.externalId ?? null, p.mode ?? null, p.status, p.scheduledAt ?? null, p.error ?? null, this.now(),
+      "INSERT INTO publications (id, item_id, platform, publisher, external_id, mode, status, scheduled_at, error, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+      id, p.itemId, p.platform, p.publisher, p.externalId ?? null, p.mode ?? null, p.status, p.scheduledAt ?? null, p.error ?? null, p.note ?? null, this.now(),
     );
     return this.getPublication(id)!;
   }
@@ -392,11 +398,11 @@ export class Store implements StorePort {
     const r = this.db.prepare("SELECT * FROM publications WHERE id = ?").get(id) as Row | undefined;
     return r ? toPublication(r) : undefined;
   }
-  updatePublication(id: string, patch: Partial<Pick<Publication, "status" | "externalId" | "mode" | "scheduledAt" | "error">>): void {
+  updatePublication(id: string, patch: Partial<Pick<Publication, "status" | "externalId" | "mode" | "scheduledAt" | "error" | "note">>): void {
     const cur = this.getPublication(id);
     if (!cur) throw new KitError(`Publicação ${id} não encontrada`, "NOT_FOUND");
     const m = { ...cur, ...patch };
-    this.touch("UPDATE publications SET status = ?, external_id = ?, mode = ?, scheduled_at = ?, error = ? WHERE id = ?", m.status, m.externalId, m.mode, m.scheduledAt, m.error, id);
+    this.touch("UPDATE publications SET status = ?, external_id = ?, mode = ?, scheduled_at = ?, error = ?, note = ? WHERE id = ?", m.status, m.externalId, m.mode, m.scheduledAt, m.error, m.note, id);
   }
   publicationsOf(itemId: string): Publication[] {
     return (this.db.prepare("SELECT * FROM publications WHERE item_id = ? ORDER BY created_at, rowid").all(itemId) as Row[]).map(toPublication);

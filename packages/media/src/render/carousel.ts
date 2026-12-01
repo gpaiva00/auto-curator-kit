@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { KitError } from "@auto-curator/contracts";
 import path from "node:path";
 import type { ResolvedBrand } from "./brand.js";
 import { h, svgToPng, toSvg, type Node } from "./engine.js";
@@ -48,11 +49,11 @@ export interface CarouselInput {
 }
 
 /** Raised before any file is written when the derivation cannot reach minSlides. */
-export class CarouselTooShortError extends Error {
+export class CarouselTooShortError extends KitError {
   readonly total: number;
   readonly min: number;
   constructor(total: number, min: number) {
-    super(`Carrossel derivado com ${total} slides; o mínimo é ${min}`);
+    super(`Carrossel derivado com ${total} slides; o mínimo é ${min}`, "CAROUSEL_TOO_SHORT");
     this.name = "CarouselTooShortError";
     this.total = total;
     this.min = min;

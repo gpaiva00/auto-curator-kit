@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { KitError } from "@auto-curator/contracts";
-import { Store } from "../src/index.js";
+import { MIGRATIONS, Store } from "../src/index.js";
 import { fixedClock, okDraft } from "../src/testing.js";
 import { Draft } from "@auto-curator/contracts";
 
@@ -80,6 +80,6 @@ describe("store", () => {
 
   it("applies migrations once", () => {
     const s = new Store(":memory:");
-    expect((s.db.prepare("SELECT COUNT(*) n FROM _migrations").get() as { n: number }).n).toBe(1);
+    expect((s.db.prepare("SELECT COUNT(*) n FROM _migrations").get() as { n: number }).n).toBe(MIGRATIONS.length);
   });
 });
