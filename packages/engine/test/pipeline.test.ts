@@ -98,6 +98,42 @@ describe("pipeline with fakes", () => {
     expect(t.store.get(a.id)!.status).toBe("skipped");
   });
 
+  it("manual item dropped by provider error after maxAttempts becomes skipped and notifies id and reason", async () => {
+    const t = setup({ llm: new FakeLlm({ curator: new Error("HTTP 402 do OpenRouter") }), profile: { pipeline: { maxAttempts: 2 } } as never });
+    const a = (await t.app.addManual("texto manual que o provedor recusa"))!.item!;
+    await t.app.tick();
+    await t.app.tick();
+    expect(t.store.get(a.id)!.status).toBe("skipped");
+    expect(t.notifier.notices).toHaveLength(1);
+    expect(t.notifier.notices[0]).toContain(a.id);
+    expect(t.notifier.notices[0]).toContain("provedor");
+  });
+
+  it("feed item dropped by provider error does not notify", async () => {
+    const llm = new FakeLlm({
+      triage: (req: { user: string }) => ({ items: (JSON.parse(req.user).items as { id: string; text: string }[]).map((i) => ({ id: i.id, score: 80, reason: "r" })) }),
+      curator: new Error("HTTP 429 rate limited"),
+    });
+    const src = new FakeSource("rss", [{ dedupeKey: "1", origin: "feed", source: "rss", author: "a", text: "conteudo bom" }]);
+    const t = setup({ llm, sources: [src], profile: { pipeline: { maxAttempts: 2 } } as never });
+    await t.app.ingestNow();
+    await t.app.tick();
+    await t.app.tick();
+    expect(t.store.count("skipped")).toBe(1);
+    expect(t.notifier.notices).toHaveLength(0);
+  });
+
+  it("provider-error discard notice appears once, not per attempt", async () => {
+    const t = setup({ llm: new FakeLlm({ curator: new Error("HTTP 402") }), profile: { pipeline: { maxAttempts: 3 } } as never });
+    const a = (await t.app.addManual("texto manual com tres tentativas"))!.item!;
+    await t.app.tick();
+    expect(t.notifier.notices).toHaveLength(0);
+    await t.app.tick();
+    expect(t.notifier.notices).toHaveLength(0);
+    await t.app.tick();
+    expect(t.notifier.notices).toHaveLength(1);
+  });
+
   it("regenerate re-runs the curator with feedback and re-sends; reprepare re-sends", async () => {
     const llm = new FakeLlm({ curator: [okDraft({ headline: "v1" }), okDraft({ headline: "v2" })] });
     const t = setup({ llm });

@@ -344,6 +344,7 @@ export async function curate(d: JobDeps): Promise<CurateResult> {
       }
       res.failed++;
       failAttempt(d, item, `curador: ${errMsg(e)}`);
+      if (d.store.get(item.id)?.status === "skipped" && item.origin === "manual") await notify(d, `Não consegui curar o item manual ${item.id} (falha repetida do provedor). Ele foi descartado.`);
       continue;
     }
   }
