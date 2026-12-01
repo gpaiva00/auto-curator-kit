@@ -214,11 +214,29 @@ export class App implements BotActions {
     return this.regenerate(id, feedback);
   }
 
-  /** After edits: re-prepare media and re-send the card (old cards are left to the bot). */
+  /**
+   * After edits: re-prepare media and re-send the card (old cards are left to the bot).
+   * An item that had a carousel keeps it: the carousel is rendered again from the edited draft.
+   */
   reprepare(id: string): Promise<void> {
     return this.exclusive(async () => {
       const item = this.mustGet(id, "pending_approval");
       this.store.transition(id, "ready", "reprocessar mídia");
+      const current = this.store.get(id)!;
+      const prepareCarousel = this.d.preparer.prepareCarousel?.bind(this.d.preparer);
+      if (prepareCarousel && current.draft && isCarouselMedia(item.prepared)) {
+        const outDir = join(this.bundle.dataDir, "media", id);
+        try {
+          const prepared = await prepareCarousel(current, current.draft, { profile: this.bundle.profile, profileDir: this.bundle.profileDir, outDir, logger: this.log });
+          this.store.setPrepared(id, prepared);
+          await jobs.presentOne(this.jobDeps, this.store.get(id)!);
+          return;
+        } catch (e) {
+          if (!(e instanceof KitError && e.code === "CAROUSEL_TOO_SHORT")) throw e;
+          const total = /(\d+)\s+slides/.exec(errMsg(e))?.[1] ?? "poucos";
+          await this.notice(`⚠️ Texto curto para carrossel depois da edição (${total} slides, mínimo 5). O post voltou para a mídia original.`);
+        }
+      }
       const ready = await jobs.prepareOne(this.jobDeps, { ...this.store.get(id)!, draft: item.draft });
       await jobs.presentOne(this.jobDeps, ready);
     });

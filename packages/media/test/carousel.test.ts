@@ -14,6 +14,7 @@ import {
   footerParts,
   pillSubject,
   renderCarousel,
+  sanitizeText,
   titleHasNumber,
   type ResolvedBrand,
 } from "../src/index.js";
@@ -143,6 +144,22 @@ describe("brutalist pieces", () => {
   it("closing does not repeat the name and omits an empty handle", () => {
     expect(footerParts(5, 5, brand, { handle: brand.name }, true)).toEqual({ left: brand.name, right: "5/5" });
     expect(footerParts(5, 5, { ...brand, handle: "" }, undefined, true)).toEqual({ left: brand.name, right: "5/5" });
+  });
+
+  it("cover fits a 160-character title in 4 lines without ellipsis", async () => {
+    const fonts = loadBrutalistFonts();
+    const title = sanitizeText(
+      "Criador de conteúdo paulistano revela bastidores da maior campanha publicitária do ano e confirma parceria com marcas internacionais para os próximos lançamentos",
+    ).slice(0, 160);
+    expect(title).toHaveLength(160);
+    const fit = await fitBrutalistText(title, {
+      width: 864, sizes: [92, 84, 76, 68, 60, 52, 44, 40], maxLines: 4, lineHeight: 1.08,
+      weight: 800, letterSpacing: -2, fontName: BRICOLAGE, fonts,
+    });
+    expect(fit.lines).toBeLessThanOrEqual(4);
+    expect(fit.truncated).toBe(false);
+    expect(fit.text).toBe(title);
+    expect(fit.text).not.toContain("…");
   });
 
   it("long title and paragraph truncate only on word boundaries", async () => {

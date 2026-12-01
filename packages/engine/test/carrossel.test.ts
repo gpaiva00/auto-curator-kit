@@ -174,6 +174,74 @@ describe("🧩 Carrossel no App", () => {
   });
 });
 
+/** Preparer que devolve um card no prepare e 6 slides + PDF no carrossel; `short` simula texto curto. */
+class EditingPreparer implements Preparer {
+  readonly strategy = "none" as const;
+  short = false;
+  async prepare(_item: Item, _draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]> {
+    mkdirSync(ctx.outDir, { recursive: true });
+    const file = join(ctx.outDir, "card.png");
+    writeFileSync(file, "card");
+    return [{ type: "image", localPath: file, thirdParty: false }];
+  }
+  async prepareCarousel(_item: Item, draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]> {
+    if (this.short) throw new KitError("Carrossel derivado com 2 slides; o mínimo é 5", "CAROUSEL_TOO_SHORT");
+    const dir = join(ctx.outDir, "carrossel");
+    mkdirSync(dir, { recursive: true });
+    const slides: PreparedMedia[] = Array.from({ length: 6 }, (_, i) => {
+      const file = join(dir, `slide-${i + 1}.png`);
+      writeFileSync(file, "png");
+      return { type: "image", localPath: file, platform: "threads", width: 1080, height: 1350, thirdParty: false };
+    });
+    const pdf = join(dir, "carrossel.pdf");
+    writeFileSync(pdf, "pdf");
+    return [...slides, { type: "document", localPath: pdf, platform: "linkedin", title: draft.headline.trim(), thumbnailPath: slides[0]!.localPath, thirdParty: false }];
+  }
+}
+
+describe("edição depois do carrossel", () => {
+  it("editar o corpo mantém as 6 imagens de Threads e o PDF, sem publication", async () => {
+    const preparer = new EditingPreparer();
+    const t = setup({ preparer, profile: perfil() as never });
+    const id = await pendingItem(t);
+    await t.app.generateCarousel(id);
+    t.store.setDraft(id, { ...t.store.get(id)!.draft!, body: BODY });
+    await t.app.reprepare(id);
+
+    const item = t.store.get(id)!;
+    expect(item.status).toBe("pending_approval");
+    expect(item.prepared.filter((m) => m.type === "image" && m.platform === "threads")).toHaveLength(6);
+    expect(item.prepared.filter((m) => m.type === "document" && m.platform === "linkedin")).toHaveLength(1);
+    expect(t.store.publicationsOf(id)).toHaveLength(0);
+  });
+
+  it("texto curto depois da edição volta para a mídia original com o aviso", async () => {
+    const preparer = new EditingPreparer();
+    const t = setup({ preparer, profile: perfil() as never });
+    const id = await pendingItem(t);
+    await t.app.generateCarousel(id);
+    preparer.short = true;
+    t.store.setDraft(id, { ...t.store.get(id)!.draft!, body: "Curto." });
+    await t.app.reprepare(id);
+
+    const item = t.store.get(id)!;
+    expect(item.status).toBe("pending_approval");
+    expect(item.prepared).toHaveLength(1);
+    expect(item.prepared[0]).toMatchObject({ type: "image", localPath: join(t.bundle.dataDir, "media", id, "card.png") });
+    expect(t.notifier.notices).toContain("⚠️ Texto curto para carrossel depois da edição (2 slides, mínimo 5). O post voltou para a mídia original.");
+    expect(t.store.publicationsOf(id)).toHaveLength(0);
+  });
+
+  it("item sem carrossel continua no prepare normal", async () => {
+    const preparer = new EditingPreparer();
+    const t = setup({ preparer, profile: perfil() as never });
+    const id = await pendingItem(t);
+    await t.app.reprepare(id);
+    expect(t.store.get(id)!.prepared).toHaveLength(1);
+    expect(t.notifier.notices).toHaveLength(0);
+  });
+});
+
 describe("fallback de carrossel no publish", () => {
   const doc = { type: "document" as const, localPath: "/tmp/x/carrossel.pdf", platform: "linkedin", title: "Título", thumbnailPath: "/tmp/x/slide-1.png", thirdParty: false };
   const slides = [1, 2].map((n) => ({ type: "image" as const, localPath: `/tmp/x/slide-${n}.png`, platform: "threads", width: 1080, height: 1350, thirdParty: false }));

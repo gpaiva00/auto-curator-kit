@@ -360,7 +360,7 @@ async function renderSlide(
     }, [spark, h("div", { fontFamily: BRICOLAGE, fontWeight: 700, fontSize: 20, letterSpacing: 0.5, color: INK }, subject)]);
     const title = sanitizeText(s.text) || " ";
     const fit = await fitBrutalistText(title, {
-      width: CARD_INNER_W, sizes: [92, 88, 84, 80, 76], maxLines: 3, lineHeight: 1.08,
+      width: CARD_INNER_W, sizes: [92, 84, 76, 68, 60, 52, 44, 40], maxLines: 4, lineHeight: 1.08,
       weight: 800, letterSpacing: -2, fontName: BRICOLAGE, fonts,
     });
     root = frame([
