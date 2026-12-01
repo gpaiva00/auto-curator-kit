@@ -65,6 +65,7 @@ export function uiConfig(bundle: ProfileBundle, noMediaHost: string[] = []): App
     rejectReasons: p.telegram.rejectReasons === "default" ? DEFAULT_REJECT_REASONS : p.telegram.rejectReasons,
     timezone: p.timezone,
     noMediaHost,
+    carouselEnabled: p.media.carousel.enabled,
   };
 }
 

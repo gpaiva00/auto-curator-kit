@@ -14,6 +14,7 @@ run
 ApprovalUiConfig
 BotActions
 BrandConfig
+CarouselConfig
 Clock
 DEFAULT_BUFFER_DAILY_CALLS
 DEFAULT_REJECT_REASONS

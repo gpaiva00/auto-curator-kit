@@ -203,6 +203,8 @@ export interface BotActions {
   refazer(id: string, feedback?: string): Promise<void>;
   /** After ✏️/🏷 edits: re-prepare media (render) and re-send for approval. */
   reprepare(id: string): Promise<void>;
+  /** 🧩 Carrossel: renders the slides + PDF from the draft, replaces the prepared media and re-sends the card. */
+  generateCarousel(id: string): Promise<void>;
   /** ✅ Aprovar: moves to approved and publishes to each destination. */
   approve(id: string): Promise<DestinationOutcome[]>;
   /** ❌ Rejeitar with a reason code. */
@@ -248,4 +250,6 @@ export interface ApprovalUiConfig {
   timezone: string;
   /** Plataformas com mídia no perfil e sem host de mídia: o cartão avisa quando o item tem mídia. */
   noMediaHost?: string[];
+  /** MediaConfig.carousel.enabled: shows the 🧩 Carrossel button on the approval card. */
+  carouselEnabled?: boolean;
 }

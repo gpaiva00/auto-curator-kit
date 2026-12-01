@@ -134,3 +134,19 @@ describe("cartão: contagem por destino com maxChars", () => {
     expect(t).not.toMatch(/\/\d+ /);
   });
 });
+
+describe("linha do carrossel no cartão", () => {
+  const slides = Array.from({ length: 6 }, (_, i) => ({ type: "image" as const, localPath: `/tmp/slide-${i + 1}.png`, platform: "threads", width: 1080, height: 1350, thirdParty: false }));
+  const pdf = { type: "document" as const, localPath: "/tmp/carrossel.pdf", platform: "linkedin", title: "Título", thumbnailPath: "/tmp/slide-1.png", thirdParty: false };
+
+  it("com PDF", () => {
+    const t = approvalText(item({ prepared: [...slides, pdf] }), ui());
+    expect(t).toContain("🧩 Carrossel: 6 slides · LinkedIn: PDF · Threads: 6 imagens");
+    expect(t).not.toContain("sem PDF");
+  });
+
+  it("sem PDF avisa que o LinkedIn sai como texto", () => {
+    const t = approvalText(item({ prepared: slides }), ui());
+    expect(t).toContain("⚠️ LinkedIn sem PDF: sai como texto");
+  });
+});

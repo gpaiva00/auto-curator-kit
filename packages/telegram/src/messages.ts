@@ -1,4 +1,4 @@
-import { charCount, composeText, destinationMaxChars, type ApprovalUiConfig, type DestinationOutcome, type Item, type SettingView, type StatusSnapshot } from "@auto-curator/contracts";
+import { charCount, composeText, destinationMaxChars, type ApprovalUiConfig, type DestinationOutcome, type Item, type PreparedMedia, type SettingView, type StatusSnapshot } from "@auto-curator/contracts";
 import { BOT_COMMANDS } from "./commands.js";
 import { S } from "./strings.js";
 
@@ -39,6 +39,14 @@ export function platformName(p: string): string {
 
 const destinationNames = (ui: ApprovalUiConfig): string => [...new Set(ui.destinations.map((d) => platformName(d.platform)))].join(" + ");
 
+/** Line for a prepared carousel: slide count + which destinations get what. */
+export function carouselSummary(prepared: PreparedMedia[]): string | undefined {
+  const slides = prepared.filter((m) => m.type === "image" && m.platform === "threads").length;
+  if (slides < 2) return undefined;
+  const pdf = prepared.some((m) => m.type === "document" && m.platform === "linkedin");
+  return pdf ? S.carouselLine(slides) : S.carouselNoPdf;
+}
+
 // ------------------------------------------------------------------ approval card
 
 export function approvalText(item: Item, ui: ApprovalUiConfig): string {
@@ -61,7 +69,8 @@ export function approvalText(item: Item, ui: ApprovalUiConfig): string {
     const n = charCount(text);
     return [n <= max ? S.charsOk(platformName(dest.platform), n, max) : S.charsOver(platformName(dest.platform), n, max)];
   });
-  const info = [head, stats, limits.length ? limits.join("\n") : undefined, doubt ? S.doubt(doubt) : undefined, media, noHost, source || undefined].filter(Boolean).join("\n");
+  const carousel = carouselSummary(item.prepared);
+  const info = [head, stats, limits.length ? limits.join("\n") : undefined, doubt ? S.doubt(doubt) : undefined, media, carousel, noHost, source || undefined].filter(Boolean).join("\n");
   return block(info, `${S.separator}\n${text}`, d?.firstComment ? S.firstComment(d.firstComment) : undefined);
 }
 

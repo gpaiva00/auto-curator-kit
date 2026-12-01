@@ -19,12 +19,17 @@ import {
   type Preparer,
   type PromptProvider,
   type Publication,
+  PublishError,
+  type PublishRequest,
+  type PublishResult,
   type Publisher,
   type RawItem,
   type Source,
   type SettingView,
   type StatusSnapshot,
 } from "@auto-curator/contracts";
+import { deriveCarouselSlides, renderCarousel, resolveBrand } from "@auto-curator/media";
+import { join } from "node:path";
 import type { ProfileBundle } from "./config.js";
 import * as jobs from "./jobs.js";
 import { loadVeto, queueGate, type VetoRules } from "./policy.js";
@@ -60,6 +65,16 @@ export interface TickResult {
 
 const PAUSE_KEY = "paused";
 const DEFAULT_MAX_DEFER_DAYS = 7;
+
+const shortReason = (s: string, max = 80): string => {
+  const t = s.replace(/^Buffer:\s*/i, "").replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+};
+const platformLabel = (p: string): string =>
+  ({ linkedin: "LinkedIn", threads: "Threads", x: "X", instagram: "Instagram", tiktok: "TikTok" } as Record<string, string>)[p] ?? (p ? p.charAt(0).toUpperCase() + p.slice(1) : p);
+/** Carrossel enviado: documento (PDF) ou mais de um slide de Threads. */
+const isCarouselMedia = (media: PreparedMedia[]): boolean =>
+  media.some((m) => m.type === "document") || media.filter((m) => m.type === "image" && m.platform === "threads").length > 1;
 
 /** Media shown/published on a destination, or undefined when the destination does not apply to this item. */
 export function mediaForDestination(item: Item, dest: Destination): PreparedMedia[] | undefined {
@@ -210,6 +225,54 @@ export class App implements BotActions {
     });
   }
 
+  /** 🧩 Carrossel: slides (Threads) + PDF (LinkedIn) from the draft replace the prepared media; nothing is published. */
+  generateCarousel(id: string): Promise<void> {
+    return this.exclusive(async () => {
+      const item = this.mustGet(id, "pending_approval");
+      const draft = item.draft;
+      if (!draft) throw new KitError(`Item ${id} sem rascunho`, "NO_DRAFT");
+      const wanted = this.bundle.profile.media.carousel.slides;
+      const derived = deriveCarouselSlides(draft.headline, draft.body, wanted);
+      const total = 1 + derived.body.length + (derived.closing ? 1 : 0);
+      if (total < 5) {
+        await this.notice(`⚠️ Texto curto para carrossel: deu ${total} slides, o mínimo é 5. O post segue como está.`);
+        return;
+      }
+      const outDir = join(this.bundle.dataDir, "media", id, "carrossel");
+      const brand = resolveBrand(this.bundle.profile, this.bundle.profileDir);
+      let rendered: Awaited<ReturnType<typeof renderCarousel>>;
+      try {
+        rendered = await renderCarousel({
+          brand,
+          headline: draft.headline,
+          body: draft.body,
+          subject: typeof draft.extra.categoryTag === "string" ? draft.extra.categoryTag : undefined,
+          footer: { handle: brand.handle, source: draft.sourceCredit },
+          outDir,
+          slides: wanted,
+        });
+      } catch (e) {
+        await this.notice(`⚠️ Carrossel não gerado (${shortReason(errMsg(e))}). O post continua como está.`);
+        return;
+      }
+      const prepared: PreparedMedia[] = [
+        ...rendered.slides.map((s) => ({ type: "image" as const, localPath: s.path, platform: "threads", width: 1080, height: 1350, thirdParty: false })),
+        { type: "document" as const, localPath: rendered.pdfPath, platform: "linkedin", title: draft.headline.trim(), thumbnailPath: rendered.slides[0]!.path, thirdParty: false },
+      ];
+      this.store.setPrepared(id, prepared);
+      this.store.transition(id, "ready", "carrossel gerado");
+      await jobs.presentOne(this.jobDeps, this.store.get(id)!);
+    });
+  }
+
+  private async notice(text: string): Promise<void> {
+    try {
+      await this.d.notifier?.notify(text);
+    } catch (e) {
+      this.log.warn(`aviso falhou: ${errMsg(e)}`);
+    }
+  }
+
   async reject(id: string, reasonCode: string): Promise<void> {
     this.mustGet(id, "pending_approval");
     this.store.recordApproval(id, "reject", reasonCode);
@@ -228,6 +291,21 @@ export class App implements BotActions {
       slot = nextSlot(localInstant(addDay(day), dest.window?.start ?? "09:00", tz), dest, this.store.lastSlotAt(dest.platform), tz);
     }
     return undefined;
+  }
+
+  /**
+   * Publica uma vez; se o provedor recusar o carrossel (PublishError não fatal, sem retryAfter), tenta de novo
+   * no mesmo destino sem mídia. Erro fatal, rate limit ou item sem carrossel seguem falhando como antes.
+   */
+  private async publishWithFallback(pub: Publisher, req: PublishRequest): Promise<{ res: PublishResult; note?: string; rejected?: string }> {
+    try {
+      return { res: await pub.publish(req) };
+    } catch (e) {
+      const pe = e instanceof PublishError ? e : undefined;
+      if (!pe || pe.opts.fatal || pe.opts.retryAfterSec !== undefined || !isCarouselMedia(req.media)) throw e;
+      const res = await pub.publish({ ...req, media: [] });
+      return { res, note: "carrossel recusado; saiu como texto", rejected: pe.message };
+    }
   }
 
   async approve(id: string): Promise<DestinationOutcome[]> {
@@ -272,9 +350,10 @@ export class App implements BotActions {
         }
         try {
           if (!pub) throw new KitError(`publicador ${dest.publisher} não configurado`, "NO_PUBLISHER");
-          const res = await pub.publish({ item, destination: dest, text, firstComment: item.draft.firstComment, media });
-          this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "scheduled", externalId: res.externalId, mode: res.mode, scheduledAt: res.scheduledAt });
-          outcomes.push({ platform: dest.platform, kind: "buffer", mode: res.mode, scheduledAt: res.scheduledAt, droppedMedia: res.droppedMedia });
+          const r = await this.publishWithFallback(pub, { item, destination: dest, text, firstComment: item.draft.firstComment, media });
+          this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "scheduled", externalId: r.res.externalId, mode: r.res.mode, scheduledAt: r.res.scheduledAt, error: r.note });
+          outcomes.push({ platform: dest.platform, kind: "buffer", mode: r.res.mode, scheduledAt: r.res.scheduledAt, droppedMedia: r.res.droppedMedia });
+          if (r.rejected) await this.notice(`⚠️ ${platformLabel(dest.platform)}: o carrossel foi recusado (${shortReason(r.rejected)}). O post saiu como texto.`);
           buffered++;
           continue;
         } catch (e) {
@@ -314,8 +393,9 @@ export class App implements BotActions {
           if (!pub) throw new KitError(`publicador ${p.publisher} não configurado`, "NO_PUBLISHER");
           const media = mediaForDestination(item, dest) ?? [];
           const text = composeText(item.draft, { credit: this.bundle.profile.editorial.credit });
-          const res = await pub.publish({ item, destination: dest, text, firstComment: item.draft.firstComment, media });
-          this.store.updatePublication(p.id, { status: "scheduled", externalId: res.externalId, mode: res.mode, scheduledAt: res.scheduledAt ?? null });
+          const r = await this.publishWithFallback(pub, { item, destination: dest, text, firstComment: item.draft.firstComment, media });
+          this.store.updatePublication(p.id, { status: "scheduled", externalId: r.res.externalId, mode: r.res.mode, scheduledAt: r.res.scheduledAt ?? null, error: r.note ?? null });
+          if (r.rejected) await this.notice(`⚠️ ${platformLabel(dest.platform)}: o carrossel foi recusado (${shortReason(r.rejected)}). O post saiu como texto.`);
           sent++;
         } catch (e) {
           this.log.warn(`envio da fila falhou (${p.platform}): ${errMsg(e)}`);

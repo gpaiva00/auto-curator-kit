@@ -40,3 +40,12 @@ describe("keyboards", () => {
     expect(parseCallback("junk")).toBeUndefined();
   });
 });
+
+describe("carrossel", () => {
+  it("a linha 🧩 Carrossel só aparece com enabled", () => {
+    expect(approvalKeyboard("p_ab12").flat().map((b) => b.callback_data)).not.toContain("ca|p_ab12");
+    const k = approvalKeyboard("p_ab12", true);
+    expect(k.at(-1)).toEqual([{ text: "🧩 Carrossel", callback_data: "ca|p_ab12" }]);
+    expect(k).toHaveLength(4);
+  });
+});

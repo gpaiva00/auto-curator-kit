@@ -20,6 +20,7 @@ export function fakeFetch() {
     calls.push({ method, body: isForm ? {} : JSON.parse(String(init?.body ?? "{}")), form: isForm ? (init!.body as FormData) : undefined });
     let result: unknown = true;
     if (method === "getUpdates") result = updates.shift() ?? [];
+    else if (method === "sendMediaGroup") result = [{ message_id: nextId++ }];
     else if (method.startsWith("send")) result = { message_id: nextId++ };
     return new Response(JSON.stringify({ ok: true, result }), { status: 200 });
   }) as typeof fetch;
@@ -178,6 +179,9 @@ export class FakeActions implements BotActions {
   }
   async reprepare(id: string) {
     this.log.push(`reprepare:${id}`);
+  }
+  async generateCarousel(id: string) {
+    this.log.push(`carousel:${id}`);
   }
   async approve(id: string) {
     this.log.push(`approve:${id}`);

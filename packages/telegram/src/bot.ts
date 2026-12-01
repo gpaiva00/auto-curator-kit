@@ -67,7 +67,25 @@ export class TelegramBot implements Notifier {
       const label = postLabel(item);
       const media = item.prepared;
       try {
-        for (const [i, m] of media.entries()) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, i + 1, media.length))).message_id);
+        // Carrossel: álbum (máx. 10) com legenda só no primeiro slide; documento fica fora do álbum.
+        const images = media.filter((m) => m.type === "image");
+        const docs = media.filter((m) => m.type !== "image");
+        let album = false;
+        if (images.length > 1) {
+          const title = (item.draft?.headline ?? item.title ?? "").trim();
+          try {
+            const group = await this.d.api.sendMediaGroup(chat, images.slice(0, 10), S.carouselCaption(1, images.length, title));
+            for (const m of group) sent.push(m.message_id);
+            album = true;
+          } catch (e) {
+            this.log.warn(`álbum do carrossel falhou, enviando um a um: ${errMsg(e)}`);
+          }
+        }
+        if (album) {
+          for (const [i, m] of docs.entries()) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, images.length + i + 1, media.length))).message_id);
+        } else {
+          for (const [i, m] of media.entries()) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, i + 1, media.length))).message_id);
+        }
         const approvalCard = approvalText(item, this.d.ui);
         const text = item.draft ? composeText(item.draft, { credit: this.d.ui.credit }) : item.text;
         const n = charCount(text);
@@ -84,9 +102,9 @@ export class TelegramBot implements Notifier {
           const cabemPart = cabem.length > 0 ? cabem.join(", ") : "";
           const verbo = passandoDoMax.length === 1 ? "fica manual" : "ficam manuais";
           const header = `${cabemPart ? `Aprovar envia ${cabemPart}; ` : ""}${passandoDoMax.join(" e ")} ${verbo}`;
-          sent.push((await this.d.api.sendMessage(chat, `${header}\n${approvalCard}`, { reply_markup: { inline_keyboard: approvalKeyboard(item.id) } })).message_id);
+          sent.push((await this.d.api.sendMessage(chat, `${header}\n${approvalCard}`, { reply_markup: { inline_keyboard: approvalKeyboard(item.id, this.d.ui.carouselEnabled) } })).message_id);
         } else {
-          sent.push((await this.d.api.sendMessage(chat, approvalCard, { reply_markup: { inline_keyboard: approvalKeyboard(item.id) } })).message_id);
+          sent.push((await this.d.api.sendMessage(chat, approvalCard, { reply_markup: { inline_keyboard: approvalKeyboard(item.id, this.d.ui.carouselEnabled) } })).message_id);
         }
       } catch (e) {
         // never leave orphan media behind: the whole card is re-sent on the next tick
@@ -371,7 +389,7 @@ export class TelegramBot implements Notifier {
     const label = postLabel(item);
 
     // p (mark published) works after approval; every other button needs a pending item
-    if (["a", "r", "rj", "b", "eb", "eh", "rg"].includes(act) && item.status !== "pending_approval") {
+    if (["a", "r", "rj", "b", "eb", "eh", "rg", "ca"].includes(act) && item.status !== "pending_approval") {
       await this.ack(q.id, S.toastAlready(item.status));
       if (mid) await this.d.api.setInlineKeyboard(chat, mid, []).catch(() => {});
       return;
@@ -395,7 +413,7 @@ export class TelegramBot implements Notifier {
         return;
       case "b":
         await this.ack(q.id);
-        if (mid) await this.d.api.setInlineKeyboard(chat, mid, approvalKeyboard(id));
+        if (mid) await this.d.api.setInlineKeyboard(chat, mid, approvalKeyboard(id, this.d.ui.carouselEnabled));
         return;
       case "rj": {
         const reason = this.d.ui.rejectReasons.find((r) => r.code === arg);
@@ -417,6 +435,10 @@ export class TelegramBot implements Notifier {
         store.kvSet(KV_AWAIT, `regen:${id}`);
         await this.ack(q.id);
         return void (await this.reply(chat, S.askRegen(label)));
+      case "ca":
+        await this.ack(q.id, S.toastCarousel);
+        this.detach(chat, () => this.replaceCard(item, () => actions.generateCarousel(id)));
+        return;
       case "p": {
         if (!arg) return void (await this.ack(q.id, S.toastInvalid));
         await this.ack(q.id);

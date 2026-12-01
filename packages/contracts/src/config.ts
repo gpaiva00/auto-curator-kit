@@ -97,6 +97,14 @@ export const EditorialConfig = z.object({
 }).strict();
 export type EditorialConfig = z.infer<typeof EditorialConfig>;
 
+export const CarouselConfig = z.object({
+  /** Botão 🧩 Carrossel no cartão de aprovação. */
+  enabled: z.boolean().default(false),
+  /** Total de slides do carrossel (5 a 7). */
+  slides: z.union([z.literal(5), z.literal(6), z.literal(7)]).default(6),
+}).strict();
+export type CarouselConfig = z.infer<typeof CarouselConfig>;
+
 export const MediaConfig = z.object({
   /** render = branded card/video (media package); original = the source's own media; none = text only. */
   strategy: z.enum(["render", "original", "none"]).default("original"),
@@ -106,6 +114,7 @@ export const MediaConfig = z.object({
   /** Download source videos (yt-dlp). */
   downloadVideo: z.boolean().default(true),
   maxVideoSec: z.number().int().positive().default(300),
+  carousel: CarouselConfig.default({}),
 }).strict();
 export type MediaConfig = z.infer<typeof MediaConfig>;
 

@@ -3,7 +3,7 @@ import type { InlineKeyboard } from "./api.js";
 import { platformName } from "./messages.js";
 import { S } from "./strings.js";
 
-export type CallbackAct = "a" | "r" | "rj" | "b" | "eb" | "eh" | "rg" | "p";
+export type CallbackAct = "a" | "r" | "rj" | "b" | "eb" | "eh" | "rg" | "p" | "ca";
 
 /** Telegram caps callback_data at 64 bytes. */
 export function cb(act: CallbackAct, id: string, arg?: string): string {
@@ -18,9 +18,9 @@ export function parseCallback(data: string | undefined): { act: string; id: stri
   return { act, id, arg: rest.length ? rest.join("|") : undefined };
 }
 
-/** Card de aprovação: Aprovar, Rejeitar, editar e refazer. */
-export function approvalKeyboard(id: string): InlineKeyboard {
-  return [
+/** Card de aprovação: Aprovar, Rejeitar, editar, refazer e (quando ligado) carrossel. */
+export function approvalKeyboard(id: string, carousel = false): InlineKeyboard {
+  const rows: InlineKeyboard = [
     [
       { text: S.btnApprove, callback_data: cb("a", id) },
       { text: S.btnReject, callback_data: cb("r", id) },
@@ -31,6 +31,8 @@ export function approvalKeyboard(id: string): InlineKeyboard {
     ],
     [{ text: S.btnRegenerate, callback_data: cb("rg", id) }],
   ];
+  if (carousel) rows.push([{ text: S.btnCarousel, callback_data: cb("ca", id) }]);
+  return rows;
 }
 
 /** Reasons two per row, then "Voltar". */

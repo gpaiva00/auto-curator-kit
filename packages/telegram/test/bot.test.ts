@@ -596,3 +596,53 @@ describe("review fixes", () => {
     expect(header).toMatch(/^Threads \(\d+\/500\) fica manual$/);
   });
 });
+
+describe("🧩 carrossel no Telegram", () => {
+  const slides = Array.from({ length: 6 }, (_, i) => ({ type: "image" as const, localPath: tmpFile(`slide-${i + 1}.png`), platform: "threads", width: 1080, height: 1350, thirdParty: false }));
+  const pdf = { type: "document" as const, localPath: tmpFile("carrossel.pdf"), platform: "linkedin", title: "Título do post", thumbnailPath: "/tmp/slide-1.png", thirdParty: false };
+
+  it("o botão só aparece com carouselEnabled", async () => {
+    const off = setup();
+    off.store.add(item({ status: "approved" }));
+    await off.bot.sendApproval(off.store.get("p_ab12")!);
+    expect(JSON.stringify(off.net.of("sendMessage").at(-1)!.body.reply_markup)).not.toContain("ca|");
+
+    const on = setup({ uiOver: { carouselEnabled: true } });
+    on.store.add(item({ status: "approved" }));
+    await on.bot.sendApproval(on.store.get("p_ab12")!);
+    expect(JSON.stringify(on.net.of("sendMessage").at(-1)!.body.reply_markup)).toContain("ca|p_ab12");
+  });
+
+  it("callback ca chama generateCarousel e responde o toast", async () => {
+    const t = setup({ uiOver: { carouselEnabled: true } });
+    t.store.add(item());
+    await t.press("ca|p_ab12");
+    expect(t.actions.log).toEqual(["carousel:p_ab12"]);
+    expect(t.net.of("answerCallbackQuery").at(-1)!.body.text).toBe("Gerando carrossel…");
+  });
+
+  it("prévia manda álbum com legenda só no primeiro slide e o PDF fora do álbum", async () => {
+    const t = setup({ uiOver: { carouselEnabled: true } });
+    t.store.add(item({ prepared: [...slides, pdf] }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    const group = t.net.of("sendMediaGroup");
+    expect(group).toHaveLength(1);
+    const media = JSON.parse(String(group[0]!.form!.get("media")));
+    expect(media).toHaveLength(6);
+    expect(media[0].caption).toBe("🧩 Slide 1/6 · Título do post");
+    expect(media.slice(1).every((m: { caption?: string }) => !m.caption)).toBe(true);
+    expect(t.net.of("sendPhoto")).toHaveLength(0);
+    expect(t.net.of("sendDocument")).toHaveLength(1);
+  });
+
+  it("se o álbum falhar, envia as imagens uma a uma", async () => {
+    const t = setup({ uiOver: { carouselEnabled: true } });
+    t.store.add(item({ prepared: [...slides, pdf] }));
+    (t.bot as any).d.api.sendMediaGroup = async () => {
+      throw new Error("álbum recusado");
+    };
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    expect(t.net.of("sendPhoto")).toHaveLength(6);
+    expect(t.net.of("sendDocument")).toHaveLength(1);
+  });
+});

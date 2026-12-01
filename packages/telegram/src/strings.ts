@@ -19,6 +19,9 @@ export const S = {
   separator: "─────────",
   firstComment: (t: string) => `💬 Primeiro comentário: ${t}`,
   mediaCaption: (label: string, i: number, n: number) => `${label} (${i}/${n})`,
+  carouselCaption: (i: number, n: number, title: string) => `🧩 Slide ${i}/${n} · ${title}`,
+  carouselLine: (n: number) => `🧩 Carrossel: ${n} slides · LinkedIn: PDF · Threads: ${n} imagens`,
+  carouselNoPdf: "⚠️ LinkedIn sem PDF: sai como texto",
   finalMediaCaption: (label: string, i: number, n: number) => `FINAL ${label} (${i}/${n})`,
 
   // buttons
@@ -28,6 +31,7 @@ export const S = {
   btnEditHeadline: "🏷 Editar título",
   btnRegenerate: "🔁 Refazer",
   btnBack: "↩️ Voltar",
+  btnCarousel: "🧩 Carrossel",
   btnOpen: (platform: string) => `✍️ Abrir ${platform}`,
   btnPublished: (platform: string) => `✅ Publiquei no ${platform}`,
 
@@ -61,6 +65,7 @@ export const S = {
   toastRejected: "Rejeitado",
   toastPublished: "Marcado como publicado",
   toastAlready: (status: string) => `Já está em ${status}`,
+  toastCarousel: "Gerando carrossel…",
   toastNoApprove: "Acima do limite do destino: refaça (🔁) ou edite antes de aprovar.",
   toastNotFound: "Item não encontrado",
   toastInvalid: "Ação inválida",
