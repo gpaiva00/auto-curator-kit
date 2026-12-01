@@ -211,10 +211,21 @@ export class BufferPublisher implements Publisher {
   }
 }
 
-/** Mensagem de validação clara (mídia/input). Na dúvida, falso: o post pode ter sido criado. */
+const REJECT_TERM = /\b(?:invalid|unsupported|not supported|n[aã]o suportad[oa]|too large|exceeds? the (?:size|limit))\b/i;
+const MEDIA_TERM = /\b(?:document|pdf|image|imagem|v[ií]deo|video|thumbnail|attachment|anexo)\b/i;
+const TRANSIENT_TERM = /\b(?:unavailable|temporary|temporar\w*|try again|retry|tente novamente|rate limit|internal|unexpected|unknown|timeout|timed out|failed|error|processing|unable)\b/i;
+
+/**
+ * Recusa explícita de formato/conteúdo, na mesma frase curta: termo de recusa, mídia a até 40
+ * caracteres dele e nenhum termo transitório ou interno. Na dúvida, falso: o post pode ter sido criado.
+ */
 function looksLikeInputRejection(message: string): boolean {
-  if (/\b(internal|unexpected|inesperad|unknown|desconhecid|timeout|timed out|try again|tente novamente|oops|something went wrong)\b/i.test(message)) return false;
-  return /\b(invalid|inv[aá]lid[oa]?|unsupported|not supported|n[aã]o suport\w*|too (?:large|big)|excede|exceed\w*|validation|valid[aá]\w*|required|obrigat\w*|missing|faltando|media|m[ií]dia|image|imagem|v[ií]deo|video|thumbnail|attachment|anexo|document|documento|file|arquivo|format|formato)\b/i.test(message);
+  if (TRANSIENT_TERM.test(message)) return false;
+  const m = REJECT_TERM.exec(message);
+  if (!m) return false;
+  const from = Math.max(0, m.index - 40);
+  const to = Math.min(message.length, m.index + m[0].length + 40);
+  return MEDIA_TERM.test(message.slice(from, to));
 }
 
 function retryAfterSec(res: Response): number {

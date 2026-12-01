@@ -337,3 +337,38 @@ describe("BufferPublisher: recusa explícita (rejected)", () => {
     expect(createPostCalls(calls)).toBe(0);
   });
 });
+
+describe("BufferPublisher: heurística estreita de recusa", () => {
+  const capture = async (p: Promise<unknown>): Promise<PublishError> => {
+    try {
+      await p;
+    } catch (e) {
+      return e as PublishError;
+    }
+    throw new Error("a publicação não falhou");
+  };
+  const rejectsWith = async (message: string) => {
+    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message }) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    return (await capture(pub.publish(req({ destination: dest({ platform: "linkedin" }) })))).opts.rejected === true;
+  };
+
+  it.each(["Invalid document: PDF is not supported", "Unsupported video format", "Document too large", "Invalid thumbnail image"])(
+    "marca rejected: %s",
+    async (message) => {
+      expect(await rejectsWith(message)).toBe(true);
+    },
+  );
+
+  it.each([
+    "Media service unavailable",
+    "Temporary failure processing video",
+    "Video upload failed",
+    "Unable to process image right now",
+    "Rate limit exceeded",
+    "Internal error",
+    "Something went wrong",
+  ])("não marca rejected: %s", async (message) => {
+    expect(await rejectsWith(message)).toBe(false);
+  });
+});
