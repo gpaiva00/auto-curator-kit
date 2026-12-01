@@ -635,14 +635,28 @@ describe("🧩 carrossel no Telegram", () => {
     expect(t.net.of("sendDocument")).toHaveLength(1);
   });
 
-  it("se o álbum falhar, envia as imagens uma a uma", async () => {
+  it("se o álbum falhar, envia as imagens uma a uma com a legenda de slide", async () => {
     const t = setup({ uiOver: { carouselEnabled: true } });
     t.store.add(item({ prepared: [...slides, pdf] }));
     (t.bot as any).d.api.sendMediaGroup = async () => {
       throw new Error("álbum recusado");
     };
     await t.bot.sendApproval(t.store.get("p_ab12")!);
-    expect(t.net.of("sendPhoto")).toHaveLength(6);
+    const captions = t.net.of("sendPhoto").map((c) => String(c.form!.get("caption")));
+    expect(captions).toHaveLength(6);
+    expect(captions[0]).toBe("🧩 Slide 1/6 · Título do post");
+    expect(captions[5]).toBe("🧩 Slide 6/6 · Título do post");
     expect(t.net.of("sendDocument")).toHaveLength(1);
+  });
+
+  it("galeria original com 3 imagens genéricas sai individual com label (i/n), sem texto de slide", async () => {
+    const t = setup({ uiOver: { carouselEnabled: true } });
+    const gallery = [1, 2, 3].map((n) => ({ type: "image" as const, localPath: tmpFile(`foto-${n}.png`), thirdParty: false }));
+    t.store.add(item({ prepared: gallery }));
+    await t.bot.sendApproval(t.store.get("p_ab12")!);
+    expect(t.net.of("sendMediaGroup")).toHaveLength(0);
+    const captions = t.net.of("sendPhoto").map((c) => String(c.form!.get("caption")));
+    expect(captions).toEqual(["p_ab12 · Título do post (1/3)", "p_ab12 · Título do post (2/3)", "p_ab12 · Título do post (3/3)"]);
+    expect(captions.join(" ")).not.toContain("Slide");
   });
 });

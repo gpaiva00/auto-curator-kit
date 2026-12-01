@@ -238,6 +238,20 @@ describe("fallback de carrossel no publish", () => {
     expect(out[0]).toMatchObject({ kind: "failed" });
   });
 
+  it("releaseDue não tenta de novo sem mídia quando o erro é fatal", async () => {
+    const t = setup({ profile: { ...perfil(), destinations: [{ platform: "linkedin", publisher: "buffer", mode: "draft" }] } as never });
+    const id = await approved(t, [doc]);
+    t.store.transition(id, "approved");
+    t.store.addPublication({ itemId: id, platform: "linkedin", publisher: "buffer", status: "queued", scheduledAt: "2026-11-14T14:00:00.000Z" });
+    const pub = new ScriptedPublisher(() => {
+      throw new PublishError("Buffer: canal desconectado", { fatal: true });
+    });
+    expect(await appWith(t, pub).releaseDue()).toBe("fila: 0 enviado(s), 1 com falha");
+    expect(pub.calls).toHaveLength(1);
+    expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "failed", error: "Buffer: canal desconectado", note: null });
+    expect(t.notifier.notices).toHaveLength(0);
+  });
+
   it("releaseDue também cai para texto quando o carrossel é recusado", async () => {
     const t = setup({ profile: { ...perfil(), destinations: [{ platform: "linkedin", publisher: "buffer", mode: "draft" }] } as never });
     const id = await approved(t, [doc]);

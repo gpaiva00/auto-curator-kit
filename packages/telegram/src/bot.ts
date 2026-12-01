@@ -67,22 +67,32 @@ export class TelegramBot implements Notifier {
       const label = postLabel(item);
       const media = item.prepared;
       try {
-        // Carrossel: álbum (máx. 10) com legenda só no primeiro slide; documento fica fora do álbum.
+        // Carrossel é só documento ou mais de um slide de Threads (mesma regra do engine).
+        // Galeria original com várias imagens continua no envio individual com "label (i/n)".
         const images = media.filter((m) => m.type === "image");
         const docs = media.filter((m) => m.type !== "image");
-        let album = false;
-        if (images.length > 1) {
-          const title = (item.draft?.headline ?? item.title ?? "").trim();
-          try {
-            const group = await this.d.api.sendMediaGroup(chat, images.slice(0, 10), S.carouselCaption(1, images.length, title));
-            for (const m of group) sent.push(m.message_id);
-            album = true;
-          } catch (e) {
-            this.log.warn(`álbum do carrossel falhou, enviando um a um: ${errMsg(e)}`);
+        const slides = images.filter((m) => m.platform === "threads");
+        const carousel = docs.length > 0 || slides.length > 1;
+        const title = (item.draft?.headline ?? item.title ?? "").trim();
+        if (carousel) {
+          let album = false;
+          if (slides.length > 1) {
+            try {
+              const group = await this.d.api.sendMediaGroup(chat, slides.slice(0, 10), S.carouselCaption(1, slides.length, title));
+              for (const m of group) sent.push(m.message_id);
+              album = true;
+            } catch (e) {
+              this.log.warn(`álbum do carrossel falhou, enviando um a um: ${errMsg(e)}`);
+            }
           }
-        }
-        if (album) {
-          for (const [i, m] of docs.entries()) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, images.length + i + 1, media.length))).message_id);
+          // Slides fora do álbum (queda do álbum ou acima de 10) saem um a um, com a legenda de slide.
+          const rest = album ? slides.slice(10) : slides;
+          for (const [i, m] of rest.entries()) {
+            const n = (album ? 10 : 0) + i + 1;
+            sent.push((await this.d.api.sendMedia(chat, m, S.carouselCaption(n, slides.length, title))).message_id);
+          }
+          for (const m of images.filter((x) => x.platform !== "threads")) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, sent.length + 1, media.length))).message_id);
+          for (const m of docs) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, sent.length + 1, media.length))).message_id);
         } else {
           for (const [i, m] of media.entries()) sent.push((await this.d.api.sendMedia(chat, m, S.mediaCaption(label, i + 1, media.length))).message_id);
         }
