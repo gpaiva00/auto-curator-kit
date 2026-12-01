@@ -202,6 +202,20 @@ describe("pipeline with fakes", () => {
     expect(t.store.kvGet("src:x-feed:ingest-sent")).toBeTruthy();
   });
 
+  it("without a notifier the alert is not marked, so it goes out when a notifier appears", async () => {
+    const t = setup({ sources: [new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") })] });
+    const deps = (t.app as unknown as { jobDeps: { notifier?: unknown } }).jobDeps;
+    const notifier = deps.notifier;
+    deps.notifier = undefined;
+    await t.app.ingestNow();
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(0);
+    expect(t.store.kvGet("src:x-feed:ingest-sent")).toBeUndefined();
+    deps.notifier = notifier;
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+  });
+
   it("empty feed text does not state that the page asked for login", async () => {
     const empty = Object.assign(new KitError("sem posts", "BROWSER_AUTH_REQUIRED"), { subtype: "EMPTY_FEED" });
     const t = setup({ sources: [new FakeSource("x-feed", [], { fail: empty })] });

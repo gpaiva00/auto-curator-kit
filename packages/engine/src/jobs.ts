@@ -341,7 +341,8 @@ export async function applyDraft(d: JobDeps, item: Item, draft: Draft): Promise<
 
 async function notify(d: JobDeps, text: string): Promise<boolean> {
   try {
-    await d.notifier?.notify(text);
+    if (!d.notifier) return false;
+    await d.notifier.notify(text);
     return true;
   } catch (e) {
     d.logger.warn(`notificação falhou: ${errMsg(e)}`);
