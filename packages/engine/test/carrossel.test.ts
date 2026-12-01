@@ -17,6 +17,7 @@ import {
 import { createPreparer } from "@auto-curator/media";
 import { App, StaticPromptProvider, dayKey } from "../src/index.js";
 import { setup } from "./helpers.js";
+import { FakeLlm, okDraft } from "../src/testing.js";
 
 const BODY = [
   "Primeiro parágrafo com uma ideia completa sobre o assunto.",
@@ -178,6 +179,7 @@ describe("🧩 Carrossel no App", () => {
 class EditingPreparer implements Preparer {
   readonly strategy = "none" as const;
   short = false;
+  error?: Error;
   async prepare(_item: Item, _draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]> {
     mkdirSync(ctx.outDir, { recursive: true });
     const file = join(ctx.outDir, "card.png");
@@ -185,6 +187,7 @@ class EditingPreparer implements Preparer {
     return [{ type: "image", localPath: file, thirdParty: false }];
   }
   async prepareCarousel(_item: Item, draft: Draft, ctx: PrepareContext): Promise<PreparedMedia[]> {
+    if (this.error) throw this.error;
     if (this.short) throw new KitError("Carrossel derivado com 2 slides; o mínimo é 5", "CAROUSEL_TOO_SHORT");
     const dir = join(ctx.outDir, "carrossel");
     mkdirSync(dir, { recursive: true });
@@ -230,6 +233,70 @@ describe("edição depois do carrossel", () => {
     expect(item.prepared[0]).toMatchObject({ type: "image", localPath: join(t.bundle.dataDir, "media", id, "card.png") });
     expect(t.notifier.notices).toContain("⚠️ Texto curto para carrossel depois da edição (2 slides, mínimo 5). O post voltou para a mídia original.");
     expect(t.store.publicationsOf(id)).toHaveLength(0);
+  });
+
+  it("erro comum ao refazer o carrossel volta para a mídia normal com aviso", async () => {
+    const preparer = new EditingPreparer();
+    const t = setup({ preparer, profile: perfil() as never });
+    const id = await pendingItem(t);
+    await t.app.generateCarousel(id);
+    preparer.error = new Error("satori falhou");
+    t.store.setDraft(id, { ...t.store.get(id)!.draft!, body: BODY });
+    await t.app.reprepare(id);
+
+    const item = t.store.get(id)!;
+    expect(item.status).toBe("pending_approval");
+    expect(item.prepared).toHaveLength(1);
+    expect(item.prepared[0]).toMatchObject({ type: "image", localPath: join(t.bundle.dataDir, "media", id, "card.png") });
+    expect(item.prepared.some((m) => m.type === "document")).toBe(false);
+    expect(t.notifier.notices).toContain("⚠️ Não consegui refazer o carrossel (satori falhou). O post voltou para a mídia original.");
+  });
+
+  it("regenerate de item com carrossel usa o rascunho novo e mantém 6 imagens e 1 PDF", async () => {
+    const preparer = new EditingPreparer();
+    const llm = new FakeLlm({ curator: [okDraft(), okDraft({ headline: "Título novo", body: BODY })] });
+    const t = setup({ preparer, llm, profile: perfil() as never });
+    const id = await pendingItem(t);
+    await t.app.generateCarousel(id);
+    await t.app.regenerate(id, "mais direto");
+
+    const item = t.store.get(id)!;
+    expect(item.status).toBe("pending_approval");
+    expect(item.draft!.headline).toBe("Título novo");
+    expect(item.prepared.filter((m) => m.type === "image" && m.platform === "threads")).toHaveLength(6);
+    const doc = item.prepared.find((m) => m.type === "document")!;
+    expect(doc).toMatchObject({ platform: "linkedin", title: "Título novo" });
+    expect(t.store.publicationsOf(id)).toHaveLength(0);
+    expect(t.notifier.approvals).toHaveLength(3); // inicial, carrossel e refeito
+  });
+
+  it("regenerate de item sem carrossel segue o prepare normal", async () => {
+    const preparer = new EditingPreparer();
+    const llm = new FakeLlm({ curator: [okDraft(), okDraft({ headline: "Outro título", body: BODY })] });
+    const t = setup({ preparer, llm, profile: perfil() as never });
+    const id = await pendingItem(t);
+    await t.app.regenerate(id, "de novo");
+    const item = t.store.get(id)!;
+    expect(item.status).toBe("pending_approval");
+    expect(item.prepared).toHaveLength(1);
+    expect(item.prepared.some((m) => m.type === "document")).toBe(false);
+    expect(t.notifier.notices).toHaveLength(0);
+  });
+
+  it("regenerate com texto novo curto volta para a mídia normal com aviso", async () => {
+    const preparer = new EditingPreparer();
+    const llm = new FakeLlm({ curator: [okDraft(), okDraft({ headline: "Curto", body: "Curto." })] });
+    const t = setup({ preparer, llm, profile: perfil() as never });
+    const id = await pendingItem(t);
+    await t.app.generateCarousel(id);
+    preparer.short = true;
+    await t.app.regenerate(id, "encurta");
+
+    const item = t.store.get(id)!;
+    expect(item.status).toBe("pending_approval");
+    expect(item.prepared).toHaveLength(1);
+    expect(item.prepared.some((m) => m.type === "document")).toBe(false);
+    expect(t.notifier.notices.at(-1)).toBe("⚠️ Texto curto para carrossel depois da edição (2 slides, mínimo 5). O post voltou para a mídia original.");
   });
 
   it("item sem carrossel continua no prepare normal", async () => {

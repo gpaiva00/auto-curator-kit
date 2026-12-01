@@ -192,12 +192,12 @@ export class App implements BotActions {
   regenerate(id: string, feedback?: string): Promise<void> {
     return this.exclusive(async () => {
       const item = this.mustGet(id, "pending_approval");
+      const wantedCarousel = isCarouselMedia(item.prepared);
       const draft = await jobs.curateOne(this.jobDeps, item, feedback);
       this.store.recordApproval(id, "regenerate", feedback);
       const r = await jobs.applyDraft(this.jobDeps, item, draft);
       if (r === "skipped") return;
-      const ready = await jobs.prepareOne(this.jobDeps, this.store.get(id)!);
-      await jobs.presentOne(this.jobDeps, ready);
+      await this.prepareForPresentation(id, wantedCarousel);
     });
   }
 
@@ -221,25 +221,40 @@ export class App implements BotActions {
   reprepare(id: string): Promise<void> {
     return this.exclusive(async () => {
       const item = this.mustGet(id, "pending_approval");
+      const wantedCarousel = isCarouselMedia(item.prepared);
       this.store.transition(id, "ready", "reprocessar mídia");
-      const current = this.store.get(id)!;
-      const prepareCarousel = this.d.preparer.prepareCarousel?.bind(this.d.preparer);
-      if (prepareCarousel && current.draft && isCarouselMedia(item.prepared)) {
-        const outDir = join(this.bundle.dataDir, "media", id);
-        try {
-          const prepared = await prepareCarousel(current, current.draft, { profile: this.bundle.profile, profileDir: this.bundle.profileDir, outDir, logger: this.log });
-          this.store.setPrepared(id, prepared);
-          await jobs.presentOne(this.jobDeps, this.store.get(id)!);
-          return;
-        } catch (e) {
-          if (!(e instanceof KitError && e.code === "CAROUSEL_TOO_SHORT")) throw e;
+      await this.prepareForPresentation(id, wantedCarousel);
+    });
+  }
+
+  /**
+   * Renders media for an item that is curated/ready and sends it for approval. When the item had a carousel,
+   * tries the carousel first; any failure falls back to the normal prepare with a notice, and the item always
+   * ends at pending_approval with fresh media (never ready with the old prepared list).
+   */
+  private async prepareForPresentation(id: string, wantedCarousel: boolean): Promise<void> {
+    const item = this.store.get(id)!;
+    if (item.status === "curated") this.store.transition(id, "ready", "mídia: pronto para preparar");
+    const current = this.store.get(id)!;
+    const prepareCarousel = this.d.preparer.prepareCarousel?.bind(this.d.preparer);
+    if (wantedCarousel && prepareCarousel && current.draft) {
+      const outDir = join(this.bundle.dataDir, "media", id);
+      try {
+        const prepared = await prepareCarousel(current, current.draft, { profile: this.bundle.profile, profileDir: this.bundle.profileDir, outDir, logger: this.log });
+        this.store.setPrepared(id, prepared);
+        await jobs.presentOne(this.jobDeps, this.store.get(id)!);
+        return;
+      } catch (e) {
+        if (e instanceof KitError && e.code === "CAROUSEL_TOO_SHORT") {
           const total = /(\d+)\s+slides/.exec(errMsg(e))?.[1] ?? "poucos";
           await this.notice(`⚠️ Texto curto para carrossel depois da edição (${total} slides, mínimo 5). O post voltou para a mídia original.`);
+        } else {
+          await this.notice(`⚠️ Não consegui refazer o carrossel (${shortReason(errMsg(e))}). O post voltou para a mídia original.`);
         }
       }
-      const ready = await jobs.prepareOne(this.jobDeps, { ...this.store.get(id)!, draft: item.draft });
-      await jobs.presentOne(this.jobDeps, ready);
-    });
+    }
+    const ready = await jobs.prepareOne(this.jobDeps, this.store.get(id)!);
+    await jobs.presentOne(this.jobDeps, ready);
   }
 
   /** 🧩 Carrossel: slides (Threads) + PDF (LinkedIn) from the draft replace the prepared media; nothing is published. */
