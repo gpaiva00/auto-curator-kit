@@ -11,6 +11,7 @@ import {
   deriveCarouselSlides,
   fitBrutalistText,
   footerParts,
+  pillSubject,
   renderCarousel,
   titleHasNumber,
   type ResolvedBrand,
@@ -89,12 +90,37 @@ describe("carousel derivation", () => {
       expect(1 + d.body.length + 1).toBe(n);
     }
   });
+
+  it("single paragraph ending in a question keeps the earlier sentence and at least 2 body slides", () => {
+    const body = "Uma frase anterior com contexto. Outra frase de apoio. E a pergunta final?";
+    const d = deriveCarouselSlides("Título", body, 5);
+    expect(d.closing).toBe("E a pergunta final?");
+    expect(d.body.length).toBeGreaterThanOrEqual(2);
+    expect(1 + d.body.length + 1).toBeGreaterThanOrEqual(4);
+    expect(d.body.join(" ")).toContain("Uma frase anterior com contexto.");
+    expect(d.body.join(" ")).toContain("Outra frase de apoio.");
+  });
+
+  it("fills 6 slides by splitting clauses when sentences are not enough", () => {
+    const body = "Contexto inicial: ponto um; ponto dois; ponto tres. Fecho final?";
+    const d = deriveCarouselSlides("Título", body, 6);
+    expect(d.closing).toBe("Fecho final?");
+    expect(1 + d.body.length + 1).toBe(6);
+  });
 });
 
 describe("brutalist pieces", () => {
   it("highlight only exists when the title carries a number", () => {
     expect(titleHasNumber("40% mais curto")).toBe(true);
     expect(titleHasNumber("O texto mudou")).toBe(false);
+  });
+
+  it("pill subject uses the subject cut at a word boundary, never the headline", () => {
+    expect(pillSubject("Assunto muito comprido que passa do limite", brand)).toBe("Assunto muito comprido que");
+    expect(pillSubject("Posts que vendem", brand)).toBe("Posts que vendem");
+    expect(pillSubject(undefined, brand)).toBe(brand.name);
+    expect(pillSubject("", brand)).toBe(brand.name);
+    expect(pillSubject(undefined, brand)).not.toBe("Título qualquer");
   });
 
   it("footer shows handle and counter; closing also shows the brand name", () => {

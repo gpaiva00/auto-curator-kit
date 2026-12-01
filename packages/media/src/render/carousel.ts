@@ -36,6 +36,8 @@ export interface CarouselInput {
   slides: number;
   /** Footer overrides; the brand still owns name/handle. */
   footer?: { handle?: string; source?: string };
+  /** Short subject for the cover pill (max 28 chars, no ellipsis). Falls back to brand.name, never the headline. */
+  subject?: string;
   /** Visual template. Only "brutalist" exists for now. */
   template?: "brutalist";
 }
@@ -80,6 +82,10 @@ const splitSentences = (p: string): string[] => {
 
 const endsWithQuestion = (t: string): boolean => /\?\s*["'”’)]*$/.test(t.trim());
 
+/** Splits a long unit after ":" or ";" so short bodies can still fill the requested slides. */
+const splitClauses = (u: string): string[] =>
+  u.split(/(?<=[:;])\s+/).map((p) => p.trim()).filter(Boolean);
+
 /** Groups consecutive units into `target` groups, keeping whole units and aiming at BODY_TARGET_CHARS. */
 function groupUnits(units: string[], target: number): string[] {
   if (target <= 0 || units.length === 0) return [];
@@ -115,38 +121,31 @@ export function deriveCarouselSlides(headline: string, body: string, requested: 
   let closing = "";
   let remaining: string[] = paragraphs;
 
-  const qPara = [...paragraphs].reverse().find(endsWithQuestion);
-  if (qPara) {
-    closing = qPara;
-    const idx = paragraphs.lastIndexOf(qPara);
-    remaining = paragraphs.filter((_, i) => i !== idx);
-  } else {
-    const sentences = paragraphs.map(splitSentences);
-    let found: { p: number; s: number } | undefined;
-    for (let p = sentences.length - 1; p >= 0 && !found; p--) {
-      for (let s = (sentences[p]?.length ?? 0) - 1; s >= 0; s--) {
-        if (endsWithQuestion(sentences[p]![s]!)) {
-          found = { p, s };
-          break;
-        }
+  // Closing: the last sentence ending in "?" (only that sentence leaves the body), else the last whole paragraph.
+  const sentences = paragraphs.map(splitSentences);
+  let found: { p: number; s: number } | undefined;
+  for (let p = sentences.length - 1; p >= 0 && !found; p--) {
+    for (let s = (sentences[p]?.length ?? 0) - 1; s >= 0; s--) {
+      if (endsWithQuestion(sentences[p]![s]!)) {
+        found = { p, s };
+        break;
       }
     }
-    if (found) {
-      closing = sentences[found.p]![found.s]!.trim();
-      remaining = paragraphs.slice();
-      const rest = sentences[found.p]!.filter((_, i) => i !== found.s);
-      if (rest.length) remaining[found.p] = rest.join(" ");
-      else remaining.splice(found.p, 1);
-    } else if (paragraphs.length) {
-      closing = paragraphs[paragraphs.length - 1]!;
-      remaining = paragraphs.slice(0, -1);
-    }
+  }
+  if (found) {
+    closing = sentences[found.p]![found.s]!.trim();
+    remaining = paragraphs.slice();
+    const rest = sentences[found.p]!.filter((_, i) => i !== found.s);
+    if (rest.length) remaining[found.p] = rest.join(" ");
+    else remaining.splice(found.p, 1);
+  } else if (paragraphs.length) {
+    closing = paragraphs[paragraphs.length - 1]!;
+    remaining = paragraphs.slice(0, -1);
   }
 
   let units = remaining;
-  if (units.length < target) {
-    units = units.flatMap(splitSentences);
-  }
+  if (units.length < target) units = units.flatMap(splitSentences);
+  if (units.length < target) units = units.flatMap(splitClauses);
   const bodySlides = units.length >= target ? groupUnits(units, target) : units.slice();
   return { cover: headline.trim(), body: bodySlides, closing: closing.trim() };
 }
@@ -210,6 +209,27 @@ export async function fitBrutalistText(raw: string, o: FitOptions): Promise<Fitt
 /** True when the title carries a number (the pink highlight is only allowed then). */
 export function titleHasNumber(title: string): boolean {
   return /\d/.test(title);
+}
+
+/** Cuts at a word boundary without ellipsis; keeps an over-long single word whole instead of splitting it. */
+function cutAtWord(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const words = text.split(/\s+/);
+  let out = "";
+  for (const word of words) {
+    if (!out) {
+      if (word.length <= max) out = word;
+      else return word;
+    } else if (out.length + 1 + word.length <= max) out += " " + word;
+    else break;
+  }
+  return out.replace(/[,;:\s]+$/, "");
+}
+
+/** Cover pill: the subject (max 28 chars, whole words, no ellipsis), else the brand name. Never the headline. */
+export function pillSubject(subject: string | undefined, brand: ResolvedBrand): string {
+  const raw = sanitizeText((subject ?? "").trim() || brand.name || "");
+  return cutAtWord(raw, 28);
 }
 
 /** Footer parts: brand handle (plus name on the closing) on the left, "i/n" on the right. */
@@ -286,12 +306,17 @@ function titleNode(fit: FittedText, fonts: SatoriFont[]): Node {
   return h("div", { width: CARD_INNER_W, flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start" }, nodes);
 }
 
-async function renderSlide(s: SlideText, total: number, brand: ResolvedBrand, footer: CarouselInput["footer"] | undefined): Promise<Buffer> {
+async function renderSlide(
+  s: SlideText,
+  total: number,
+  brand: ResolvedBrand,
+  footer: CarouselInput["footer"] | undefined,
+  subject: string,
+): Promise<Buffer> {
   const fonts = baseFonts();
   let root: Node;
 
   if (s.kind === "cover") {
-    const subject = truncateChars(sanitizeText(s.text), 34);
     // The guide's ✦ is absent from both fonts; draw a small rotated diamond instead of a tofu glyph.
     const spark = h("div", {
       width: 12, height: 12, backgroundColor: INK, transform: "rotate(45deg)", marginRight: 10, flexShrink: 0,
@@ -315,10 +340,9 @@ async function renderSlide(s: SlideText, total: number, brand: ResolvedBrand, fo
     ], fonts, brand, s.index, total, footer);
   } else if (s.kind === "body") {
     const text = sanitizeText(s.text) || " ";
-    const fit = await fitBrutalistText(text, {
-      width: CARD_INNER_W, sizes: [48, 46, 44, 42, 40], maxLines: 8, lineHeight: 1.32,
-      weight: 500, letterSpacing: 0, fontName: DM_SANS, fonts,
-    });
+    const opts = { width: CARD_INNER_W, maxLines: 8, lineHeight: 1.32, weight: 500 as const, letterSpacing: 0, fontName: DM_SANS, fonts };
+    let fit = await fitBrutalistText(text, { ...opts, sizes: [64, 60, 56, 52, 48] });
+    if (fit.lines < 3) fit = await fitBrutalistText(text, { ...opts, sizes: [72, 68, 64] });
     const paragraph = h("div", {
       width: CARD_INNER_W, fontFamily: DM_SANS, fontWeight: 500, fontSize: fit.fontSize,
       lineHeight: 1.32, color: INK, letterSpacing: 0,
@@ -366,9 +390,10 @@ export async function renderCarousel(input: CarouselInput): Promise<{ slides: Ca
     ...(derived.closing ? [{ kind: "closing" as const, text: derived.closing, index: total }] : []),
   ];
 
+  const subject = pillSubject(input.subject, input.brand);
   const slides: CarouselSlide[] = [];
   for (const item of items) {
-    const png = await renderSlide(item, total, input.brand, input.footer);
+    const png = await renderSlide(item, total, input.brand, input.footer, subject);
     const file = path.join(outDir, `slide-${item.index}.png`);
     await writeFile(file, png);
     slides.push({ png, path: file });
