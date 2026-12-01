@@ -134,6 +134,39 @@ describe("pipeline with fakes", () => {
     expect(t.notifier.notices).toHaveLength(1);
   });
 
+  it("auth failure in a source notifies once with the source name; a second round stays quiet", async () => {
+    const src = new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") });
+    const t = setup({ sources: [src] });
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    expect(t.notifier.notices[0]).toContain("x-feed");
+    expect(t.notifier.notices[0]).toContain("login");
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+  });
+
+  it("a recovered source clears the alert state, so a new failure notifies again", async () => {
+    const src = new FakeSource("x-feed", [], { fail: new KitError("fora do ar", "BROWSER_NOT_AVAILABLE") });
+    const t = setup({ sources: [src] });
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    (src as unknown as { opts: { fail?: Error } }).opts.fail = undefined;
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    (src as unknown as { opts: { fail?: Error } }).opts.fail = new KitError("fora do ar", "BROWSER_NOT_AVAILABLE");
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(2);
+    expect(t.store.kvGet("src:x-feed:ingest-alert")).toBeTruthy();
+  });
+
+  it("rate-limited and generic source errors do not notify", async () => {
+    const slow = new FakeSource("rate", [], { fail: new KitError("devagar", "BROWSER_RATE_LIMITED") });
+    const broken = new FakeSource("gen", [], { fail: new Error("boom") });
+    const t = setup({ sources: [slow, broken] });
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(0);
+  });
+
   it("regenerate re-runs the curator with feedback and re-sends; reprepare re-sends", async () => {
     const llm = new FakeLlm({ curator: [okDraft({ headline: "v1" }), okDraft({ headline: "v2" })] });
     const t = setup({ llm });

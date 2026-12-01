@@ -112,6 +112,13 @@ describe("x-feed source", () => {
     expect(ok.requests).toHaveLength(0);
   });
 
+  it("home with zero articles is treated as AUTH_REQUIRED (logged-out profile)", async () => {
+    const reader = fakeReader(() => snap([]));
+    const err = await createSource(cfg(), deps(reader)).fetch(makeCtx()).catch((e) => e);
+    expect(err).toBeInstanceOf(BrowserError);
+    expect(err.kind).toBe("AUTH_REQUIRED");
+  });
+
   it("browser closed -> NOT_AVAILABLE with a pt-BR hint", async () => {
     const err = await createSource(cfg(), deps(fakeReader(() => snap([]), false))).fetch(makeCtx()).catch((e) => e);
     expect(err).toBeInstanceOf(BrowserError);

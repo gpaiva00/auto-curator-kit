@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   Draft,
+  KitError,
   RawItem,
   charCount,
   composeText,
@@ -57,6 +58,35 @@ export interface IngestResult {
   inserted: number;
 }
 
+/** Two browser failures worth a Telegram notice; RATE_LIMITED is transient and generic errors stay in the log. */
+const INGEST_ALERT_REASONS: Record<string, string> = {
+  BROWSER_AUTH_REQUIRED: "o X pediu login; abra o Chrome dedicado e entre com a conta secundária.",
+  BROWSER_NOT_AVAILABLE: "o Chrome dedicado não está aberto; rode scripts/chrome-reader.sh e entre com a conta secundária.",
+};
+const INGEST_ALERT_MS = 24 * 60 * 60 * 1000;
+
+type IngestAlert = { source: string; code: string };
+
+function isIngestAlert(e: unknown): e is KitError & { code: string } {
+  return e instanceof KitError && Object.prototype.hasOwnProperty.call(INGEST_ALERT_REASONS, e.code);
+}
+
+/** One message per ingest; per source, alerts on the OK -> failure transition and at most once every 24h while it persists. */
+async function notifyIngestAlerts(d: JobDeps, alerts: IngestAlert[]): Promise<void> {
+  if (!alerts.length) return;
+  const now = d.clock.now().getTime();
+  const due = alerts.filter(({ source }) => {
+    const last = d.store.kvGet(`src:${source}:ingest-alert`);
+    if (!last) return true;
+    const at = Date.parse(last);
+    return !Number.isFinite(at) || now - at >= INGEST_ALERT_MS;
+  });
+  if (!due.length) return;
+  for (const { source } of due) d.store.kvSet(`src:${source}:ingest-alert`, d.clock.now().toISOString());
+  const lines = due.map(({ source, code }) => `Fonte ${source}: ${INGEST_ALERT_REASONS[code]}`);
+  await notify(d, lines.length === 1 ? lines[0]! : `Ingest com ${lines.length} fontes com falha:\n${lines.join("\n")}`);
+}
+
 export function sourceContext(d: JobDeps, source: Pick<Source, "name">): SourceContext {
   const key = (k: string) => `src:${source.name}:${k}`;
   return {
@@ -74,6 +104,7 @@ export async function ingest(d: JobDeps, sources: Source[]): Promise<IngestResul
   const p = d.bundle.profile;
   const out: IngestResult = { reports: [], inserted: 0 };
   const now = d.clock.now().getTime();
+  const alerts: IngestAlert[] = [];
 
   for (const source of sources) {
     const rep: SourceReport = { source: source.name, fetched: 0, inserted: 0, duplicates: 0, filtered: 0 };
@@ -84,8 +115,10 @@ export async function ingest(d: JobDeps, sources: Source[]): Promise<IngestResul
     } catch (e) {
       rep.error = errMsg(e);
       d.logger.warn(`ingest: fonte ${source.name} falhou: ${rep.error}`);
+      if (isIngestAlert(e)) alerts.push({ source: source.name, code: e.code });
       continue;
     }
+    d.store.kvDel(`src:${source.name}:ingest-alert`);
     rep.fetched = raws.length;
 
     const candidates: ReturnType<typeof RawItem.parse>[] = [];
@@ -133,6 +166,7 @@ export async function ingest(d: JobDeps, sources: Source[]): Promise<IngestResul
     }
     out.inserted += rep.inserted;
   }
+  await notifyIngestAlerts(d, alerts);
   return out;
 }
 
