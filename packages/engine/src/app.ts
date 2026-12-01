@@ -282,15 +282,15 @@ export class App implements BotActions {
   }
 
   /**
-   * Publica uma vez; se o provedor recusar o carrossel (PublishError não fatal, sem retryAfter), tenta de novo
-   * no mesmo destino sem mídia. Erro fatal, rate limit ou item sem carrossel seguem falhando como antes.
+   * Publica uma vez; só quando a recusa é explícita (PublishError rejected, nada foi criado) tenta de novo no
+   * mesmo destino sem mídia. Timeout, rede, 5xx e resposta ambígua seguem failed numa única chamada.
    */
   private async publishWithFallback(pub: Publisher, req: PublishRequest): Promise<{ res: PublishResult; note?: string; rejected?: string }> {
     try {
       return { res: await pub.publish(req) };
     } catch (e) {
       const pe = e instanceof PublishError ? e : undefined;
-      if (!pe || pe.opts.fatal || pe.opts.retryAfterSec !== undefined || !isCarouselMedia(req.media)) throw e;
+      if (!pe || pe.opts.rejected !== true || pe.opts.fatal || pe.opts.retryAfterSec !== undefined || !isCarouselMedia(req.media)) throw e;
       const res = await pub.publish({ ...req, media: [] });
       return { res, note: "carrossel recusado; saiu como texto", rejected: pe.message };
     }

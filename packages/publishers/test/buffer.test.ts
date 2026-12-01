@@ -251,3 +251,89 @@ describe("BufferPublisher: interface", () => {
     expect(new BufferPublisher({ apiKey: "K", channels: {} }).name).toBe("buffer");
   });
 });
+
+describe("BufferPublisher: recusa explícita (rejected)", () => {
+  const createPostCalls = (calls: { body: any }[]) => calls.filter((c) => String(c.body?.query ?? "").includes("createPost")).length;
+  const capture = async (p: Promise<unknown>): Promise<PublishError> => {
+    try {
+      await p;
+    } catch (e) {
+      return e as PublishError;
+    }
+    throw new Error("a publicação não falhou");
+  };
+  const li = (media: ReturnType<typeof photo>[] = []) => req({ destination: dest({ platform: "linkedin" }), media });
+
+  it("MutationError de validação da mídia marca rejected e faz uma única chamada", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message: "Invalid media: unsupported image format" }) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li([photo()])));
+    expect(err).toBeInstanceOf(PublishError);
+    expect(err.opts.rejected).toBe(true);
+    expect(createPostCalls(calls)).toBe(1);
+  });
+
+  it("MutationError interno não marca rejected", async () => {
+    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message: "Internal error, please try again" }) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+  });
+
+  it("MutationError inesperado sem indício de validação não marca rejected", async () => {
+    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message: "Algo deu errado" }) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+  });
+
+  it("HTTP 5xx no createPost: uma chamada, não rejected", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => json({}, 503) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+    expect(createPostCalls(calls)).toBe(1);
+  });
+
+  it("HTTP 400 comum: uma chamada, não rejected", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => json({}, 400) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+    expect(createPostCalls(calls)).toBe(1);
+  });
+
+  it("body.errors do GraphQL: não rejected", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => json({ errors: [{ message: "campo inválido" }] }) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+    expect(createPostCalls(calls)).toBe(1);
+  });
+
+  it("createPost sem post e sem message: não rejected", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => ({}) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+    expect(createPostCalls(calls)).toBe(1);
+  });
+
+  it("falha de rede: não rejected", async () => {
+    const f = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: f });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+  });
+
+  it("falha ao enviar a mídia ao host marca rejected e não chega ao createPost", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({}));
+    const host = { name: "x", supports: () => true, upload: async () => { throw new Error("R2 fora"); } };
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch, mediaHost: host });
+    const err = await capture(pub.publish(li([documentMedia()])));
+    expect(err.opts.rejected).toBe(true);
+    expect(createPostCalls(calls)).toBe(0);
+  });
+});

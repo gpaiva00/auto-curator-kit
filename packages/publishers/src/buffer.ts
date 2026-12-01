@@ -19,8 +19,8 @@ const DEFAULT_RETRY_AFTER_SEC = 900;
 const CREATE_POST = `
 mutation CreatePost($input: CreatePostInput!) {
   createPost(input: $input) {
-    ... on PostActionSuccess { post { id } }
-    ... on MutationError { message }
+    ... on PostActionSuccess { __typename post { id } }
+    ... on MutationError { __typename message }
   }
 }`;
 
@@ -110,9 +110,14 @@ export class BufferPublisher implements Publisher {
     const metadata = metadataFor(platform, plan.attach[0]?.type, req.firstComment);
     if (metadata) input.metadata = metadata;
 
-    const data = await this.gql<{ createPost?: { post?: { id?: string }; message?: string } }>(CREATE_POST, { input });
-    const id = data.createPost?.post?.id;
-    if (!id) throw new PublishError(`Buffer: ${data.createPost?.message ?? "createPost não devolveu o post"}`);
+    const data = await this.gql<{ createPost?: { __typename?: string; post?: { id?: string }; message?: string } }>(CREATE_POST, { input });
+    const out = data.createPost;
+    const id = out?.post?.id;
+    if (!id) {
+      // Só uma recusa explícita de validação garante que nada foi criado; o resto pode ter criado o post.
+      const rejected = out?.__typename === "MutationError" && Boolean(out.message) && looksLikeInputRejection(out.message!);
+      throw new PublishError(`Buffer: ${out?.message ?? "createPost não devolveu o post"}`, rejected ? { rejected: true } : {});
+    }
 
     return { externalId: id, mode, ...(plan.dropped > 0 ? { droppedMedia: plan.dropped } : {}) };
   }
@@ -136,7 +141,8 @@ export class BufferPublisher implements Publisher {
     try {
       return await this.o.mediaHost!.upload(localPath);
     } catch (e) {
-      throw new PublishError(`Buffer: falha ao enviar a mídia para o host (${errMsg(e)})`);
+      // Antes do createPost: nada foi criado, então a recusa é segura.
+      throw new PublishError(`Buffer: falha ao enviar a mídia para o host (${errMsg(e)})`, { rejected: true });
     }
   }
 
@@ -203,6 +209,12 @@ export class BufferPublisher implements Publisher {
     if (!body?.data) throw new PublishError("Buffer: resposta vazia");
     return body.data;
   }
+}
+
+/** Mensagem de validação clara (mídia/input). Na dúvida, falso: o post pode ter sido criado. */
+function looksLikeInputRejection(message: string): boolean {
+  if (/\b(internal|unexpected|inesperad|unknown|desconhecid|timeout|timed out|try again|tente novamente|oops|something went wrong)\b/i.test(message)) return false;
+  return /\b(invalid|inv[aá]lid[oa]?|unsupported|not supported|n[aã]o suport\w*|too (?:large|big)|excede|exceed\w*|validation|valid[aá]\w*|required|obrigat\w*|missing|faltando|media|m[ií]dia|image|imagem|v[ií]deo|video|thumbnail|attachment|anexo|document|documento|file|arquivo|format|formato)\b/i.test(message);
 }
 
 function retryAfterSec(res: Response): number {
