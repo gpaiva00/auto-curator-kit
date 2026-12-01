@@ -10,4 +10,5 @@ out/
 .DS_Store
 .claude/
 dist/
+/assets/
 release-artifacts/

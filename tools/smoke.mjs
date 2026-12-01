@@ -81,6 +81,35 @@ const code = await run(argv, { env, io, plugins });
 console.log(JSON.stringify({ code, lines }));
 `;
 
+// Renderiza um carrossel a partir do pacote instalado: satori, fontes embutidas e pdf-lib no tarball.
+const CAROUSEL_PROBE = `import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const { renderCarousel, deriveCarouselSlides, CarouselTooShortError } = await import("auto-curator-kit/media");
+assert.equal(typeof renderCarousel, "function");
+assert.equal(typeof deriveCarouselSlides, "function");
+assert.ok(CarouselTooShortError);
+const brand = { name: "Probe", handle: "@probe", colors: { primary: "#111111", accent: "#E5173F", background: "#FFFFFF", text: "#111111" }, fontFamily: "Inter" };
+const body = [
+  "Primeiro parágrafo com uma ideia completa sobre o assunto.",
+  "Segundo parágrafo com outra ideia que complementa a primeira.",
+  "Terceiro parágrafo curto e direto.",
+  "E a pergunta final que fecha o carrossel?",
+].join("\\n\\n");
+const outDir = mkdtempSync(join(tmpdir(), "ac-carousel-"));
+const r = await renderCarousel({ brand, headline: "Probe do pacote", body, outDir, slides: 5 });
+assert.equal(r.slides.length, 5);
+for (const s of r.slides) {
+  const png = readFileSync(s.path);
+  assert.equal(png.readUInt32BE(16), 1080, "largura do PNG");
+  assert.equal(png.readUInt32BE(20), 1350, "altura do PNG");
+}
+assert.equal(readdirSync(outDir).filter((f) => f.endsWith(".png")).length, 5);
+assert.ok(statSync(r.pdfPath).size > 0, "PDF vazio");
+console.log(JSON.stringify({ slides: r.slides.length, pdfBytes: statSync(r.pdfPath).size }));
+`;
+
 // Só falhas de variável de ambiente são esperadas: o smoke roda com env vazio e sem .env.
 const ENV_ONLY = /(API_KEY|TELEGRAM_|BUFFER_API|IMGBB|R2_|Hospedagem de mídia|problema\(s\))/;
 
@@ -103,8 +132,12 @@ function checkPackContents() {
   const files = PREPACKED
     ? sh("tar", ["-tzf", PREPACKED]).split("\n").filter(Boolean).map((p) => p.replace(/^package\//, ""))
     : JSON.parse(sh("npm", ["pack", "--dry-run", "--json"], { cwd: ROOT }))[0].files.map((f) => f.path);
-  const need = ["dist/index.js", "dist/bin.js", "dist/runtime.js", "dist/impl/index.js", "dist/entries/index.d.ts", "templates/news-card/template.json", "scripts/chrome-reader.sh", "profiles/astronomia/profile.json"];
+  const need = ["dist/index.js", "dist/bin.js", "dist/runtime.js", "dist/impl/index.js", "dist/entries/index.d.ts", "dist/media.js", "dist/entries/media.d.ts", "templates/news-card/template.json", "scripts/chrome-reader.sh", "profiles/astronomia/profile.json"];
   for (const n of need) must(files.includes(n), `pacote sem ${n}`);
+  const ttf = files.filter((f) => /^assets\/fonts\/brutalist\/[^/]+\.ttf$/.test(f));
+  const ofl = files.filter((f) => /^assets\/fonts\/brutalist\/[^/]+\.txt$/.test(f));
+  must(ttf.length === 4, `pacote sem os 4 TTF do carrossel (achou ${ttf.length})`);
+  must(ofl.length === 2, `pacote sem os 2 OFL do carrossel (achou ${ofl.length})`);
   const forbidden = files.filter((f) => /^(packages|entries|tools|api)\//.test(f) || /(^|\/)\.env$|\.env\.(?!example$)/.test(f));
   must(forbidden.length === 0, `pacote contém arquivos que não devem ir: ${forbidden.join(", ")}`);
   log(`pacote: ${files.length} arquivos, sem fonte interna nem .env`);
@@ -144,6 +177,7 @@ function main() {
     for (const variant of ["auto", "types22"]) {
       const consumer = consumerVariant(work, tgz, variant);
       writeFileSync(join(consumer, "probe.mjs"), PROBE);
+      writeFileSync(join(consumer, "carousel-probe.mjs"), CAROUSEL_PROBE);
       writeFileSync(join(consumer, "doctor.mjs"), DOCTOR);
       writeFileSync(join(consumer, "check.ts"), CHECK_TS);
       writeFileSync(join(consumer, "tsconfig.json"), TSCONFIG);
@@ -152,6 +186,10 @@ function main() {
       const probe = node("current", ["probe.mjs"], { cwd: consumer });
       must(probe.status === 0, `probe falhou (${variant}): ${probe.out}`);
       log(`import das entradas + caminhos internos bloqueados (${variant}): ${probe.out.trim().split("\n").pop()}`);
+
+      const carousel = node("current", ["carousel-probe.mjs"], { cwd: consumer });
+      must(carousel.status === 0, `carrossel do pacote falhou (${variant}): ${carousel.out}`);
+      log(`carrossel do pacote (${variant}): ${carousel.out.trim().split("\n").pop()}`);
 
       const tsc = spawnSync(process.execPath, [join(consumer, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.json"], { cwd: consumer, encoding: "utf8" });
       must(tsc.status === 0, `tsc com skipLibCheck false falhou (${variant}):\n${tsc.stdout}${tsc.stderr}`);

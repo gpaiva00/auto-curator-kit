@@ -25,13 +25,18 @@
     "./testing": {
       "types": "./dist/entries/testing.d.ts",
       "import": "./dist/testing.js"
+    },
+    "./media": {
+      "types": "./dist/entries/media.d.ts",
+      "import": "./dist/media.js"
     }
   },
   "files": [
     "dist",
     "templates",
     "scripts",
-    "profiles"
+    "profiles",
+    "assets"
   ],
   "engines": {
     "node": "^22.13.0 || >=23.4.0"

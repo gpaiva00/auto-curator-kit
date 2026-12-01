@@ -106,3 +106,7 @@ RecordingNotifier
 fixedClock
 makeBundle
 okDraft
+== auto-curator-kit/media
+CarouselTooShortError
+deriveCarouselSlides
+renderCarousel

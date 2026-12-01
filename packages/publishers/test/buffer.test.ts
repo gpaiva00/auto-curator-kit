@@ -264,8 +264,8 @@ describe("BufferPublisher: recusa explícita (rejected)", () => {
   };
   const li = (media: ReturnType<typeof photo>[] = []) => req({ destination: dest({ platform: "linkedin" }), media });
 
-  it("MutationError de validação da mídia marca rejected e faz uma única chamada", async () => {
-    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message: "Invalid media: unsupported image format" }) }));
+  it("InvalidInputError de validação da mídia marca rejected e faz uma única chamada", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "InvalidInputError", message: "Invalid media: unsupported image format" }) }));
     const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
     const err = await capture(pub.publish(li([photo()])));
     expect(err).toBeInstanceOf(PublishError);
@@ -273,15 +273,22 @@ describe("BufferPublisher: recusa explícita (rejected)", () => {
     expect(createPostCalls(calls)).toBe(1);
   });
 
-  it("MutationError interno não marca rejected", async () => {
-    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message: "Internal error, please try again" }) }));
+  it("UnexpectedError interno não marca rejected", async () => {
+    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "UnexpectedError", message: "Internal error, please try again" }) }));
     const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
     const err = await capture(pub.publish(li()));
     expect(err.opts.rejected).not.toBe(true);
   });
 
-  it("MutationError inesperado sem indício de validação não marca rejected", async () => {
-    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message: "Algo deu errado" }) }));
+  it("RestProxyError sem indício de validação não marca rejected", async () => {
+    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "RestProxyError", message: "Algo deu errado" }) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await capture(pub.publish(li()));
+    expect(err.opts.rejected).not.toBe(true);
+  });
+
+  it.each(["LimitReachedError", "UnauthorizedError", "NotFoundError"])("%s não marca rejected nem com mensagem de validação", async (typename) => {
+    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: typename, message: "Invalid image format" }) }));
     const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
     const err = await capture(pub.publish(li()));
     expect(err.opts.rejected).not.toBe(true);
@@ -348,7 +355,7 @@ describe("BufferPublisher: heurística estreita de recusa", () => {
     throw new Error("a publicação não falhou");
   };
   const rejectsWith = async (message: string) => {
-    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "MutationError", message }) }));
+    const { fetch } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "InvalidInputError", message }) }));
     const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
     return (await capture(pub.publish(req({ destination: dest({ platform: "linkedin" }) })))).opts.rejected === true;
   };

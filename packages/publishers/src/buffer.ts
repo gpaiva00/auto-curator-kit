@@ -115,7 +115,7 @@ export class BufferPublisher implements Publisher {
     const id = out?.post?.id;
     if (!id) {
       // Só uma recusa explícita de validação garante que nada foi criado; o resto pode ter criado o post.
-      const rejected = out?.__typename === "MutationError" && Boolean(out.message) && looksLikeInputRejection(out.message!);
+      const rejected = out?.__typename === "InvalidInputError" && Boolean(out.message) && looksLikeInputRejection(out.message!);
       throw new PublishError(`Buffer: ${out?.message ?? "createPost não devolveu o post"}`, rejected ? { rejected: true } : {});
     }
 

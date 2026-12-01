@@ -1,6 +1,6 @@
 // Gera dist/: um .js por entrada pública (pacotes internos embutidos), .d.ts sem @auto-curator/*, e api/report.txt.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 import { ENTRIES, REPORT_PATH, ROOT, buildApiReport, loadCompilerOptions, valueExportNames } from "./api-report.mjs";
@@ -54,6 +54,27 @@ function writeBootstraps() {
   writeFileSync(join(DIST, "bin.js"), head + `await import("./impl/bin.js");\n`);
 }
 
+const MEDIA_ASSETS = join(ROOT, "packages", "media", "assets");
+const CAROUSEL_FONTS = [
+  "BricolageGrotesque-700.ttf",
+  "BricolageGrotesque-800.ttf",
+  "DMSans-500.ttf",
+  "DMSans-600.ttf",
+  "OFL-BricolageGrotesque.txt",
+  "OFL-DMSans.txt",
+];
+
+/** Copia as fontes/assets de mídia para <raiz>/assets (o dist resolve ../../assets a partir de dist/impl). */
+function copyAssets() {
+  if (!existsSync(MEDIA_ASSETS)) fail(`assets de mídia não encontrados em ${relative(ROOT, MEDIA_ASSETS)}`);
+  const fontsDir = join(MEDIA_ASSETS, "fonts", "brutalist");
+  const missing = CAROUSEL_FONTS.filter((f) => !existsSync(join(fontsDir, f)));
+  if (missing.length) fail(`fontes do carrossel ausentes em packages/media/assets/fonts/brutalist: ${missing.join(", ")}`);
+  const dest = join(ROOT, "assets");
+  rmSync(dest, { recursive: true, force: true });
+  cpSync(MEDIA_ASSETS, dest, { recursive: true });
+}
+
 function bundleRuntime() {
   const r = spawnSync("bun", ["build", "entries/runtime-check.ts", "--outfile", "dist/runtime.js", "--target", "node", "--format", "esm"], { cwd: ROOT, stdio: "inherit" });
   if (r.status !== 0) fail("bun build do runtime-check falhou");
@@ -104,6 +125,7 @@ bundleRuntime();
 writeBootstraps();
 emitDeclarations();
 rewriteDeclarations();
+copyAssets();
 mkdirSync(dirname(REPORT_PATH), { recursive: true });
 writeFileSync(REPORT_PATH, buildApiReport());
 console.log(`build ok: ${walk(DIST).length} arquivos em dist/, api/report.txt atualizado`);

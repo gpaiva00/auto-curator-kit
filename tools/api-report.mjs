@@ -13,6 +13,7 @@ export const ENTRIES = [
   { subpath: "/sources", file: "sources" },
   { subpath: "/publishers", file: "publishers" },
   { subpath: "/testing", file: "testing" },
+  { subpath: "/media", file: "media" },
 ];
 
 export function loadCompilerOptions() {
