@@ -21,6 +21,9 @@ const YELLOW = "#ffd84d";
 const MUTED = "#6b6560";
 const CONTENT_W = CAROUSEL_W - MARGIN * 2;
 const CARD_INNER_W = CONTENT_W - 88;
+/** Body cards hug their text: 64px padding on each side and no forced full-height. */
+const BODY_PAD = 64;
+const BODY_INNER_W = CONTENT_W - BODY_PAD * 2;
 
 export interface CarouselSlide {
   png: Buffer;
@@ -340,15 +343,17 @@ async function renderSlide(
     ], fonts, brand, s.index, total, footer);
   } else if (s.kind === "body") {
     const text = sanitizeText(s.text) || " ";
-    const opts = { width: CARD_INNER_W, maxLines: 8, lineHeight: 1.32, weight: 500 as const, letterSpacing: 0, fontName: DM_SANS, fonts };
+    const opts = { width: BODY_INNER_W, maxLines: 8, lineHeight: 1.32, weight: 500 as const, letterSpacing: 0, fontName: DM_SANS, fonts };
     let fit = await fitBrutalistText(text, { ...opts, sizes: [64, 60, 56, 52, 48] });
     if (fit.lines < 3) fit = await fitBrutalistText(text, { ...opts, sizes: [72, 68, 64] });
     const paragraph = h("div", {
-      width: CARD_INNER_W, fontFamily: DM_SANS, fontWeight: 500, fontSize: fit.fontSize,
+      width: BODY_INNER_W, fontFamily: DM_SANS, fontWeight: 500, fontSize: fit.fontSize,
       lineHeight: 1.32, color: INK, letterSpacing: 0,
     }, fit.text);
     root = frame([
-      whiteCard([paragraph], { flexGrow: 1, justifyContent: "center" }),
+      h("div", { flexGrow: 1 }),
+      whiteCard([paragraph], { padding: BODY_PAD, flexShrink: 0 }),
+      h("div", { flexGrow: 1 }),
     ], fonts, brand, s.index, total, footer);
   } else {
     const label = h("div", {
