@@ -8,6 +8,7 @@ import {
   BODY_TARGET_CHARS,
   CAROUSEL_H,
   CAROUSEL_W,
+  CarouselTooShortError,
   deriveCarouselSlides,
   fitBrutalistText,
   footerParts,
@@ -91,14 +92,16 @@ describe("carousel derivation", () => {
     }
   });
 
-  it("single paragraph ending in a question keeps the earlier sentence and at least 2 body slides", () => {
+  it("single paragraph ending in a question derives 4 slides; rendering rejects below the default minimum", async () => {
     const body = "Uma frase anterior com contexto. Outra frase de apoio. E a pergunta final?";
     const d = deriveCarouselSlides("Título", body, 5);
     expect(d.closing).toBe("E a pergunta final?");
-    expect(d.body.length).toBeGreaterThanOrEqual(2);
-    expect(1 + d.body.length + 1).toBeGreaterThanOrEqual(4);
+    expect(d.body.length).toBe(2);
+    expect(1 + d.body.length + 1).toBe(4);
     expect(d.body.join(" ")).toContain("Uma frase anterior com contexto.");
     expect(d.body.join(" ")).toContain("Outra frase de apoio.");
+    await expect(renderCarousel({ brand, headline: "Título", body, outDir: path.join(dir, "q4"), slides: 5 }))
+      .rejects.toMatchObject({ name: "CarouselTooShortError", total: 4, min: 5 });
   });
 
   it("fills 6 slides by splitting clauses when sentences are not enough", () => {
@@ -172,6 +175,32 @@ describe("carousel render", () => {
     expect(pdf.getPageCount()).toBe(5);
     expect(pdf.getPages()[0]!.getSize()).toEqual({ width: CAROUSEL_W, height: CAROUSEL_H });
   }, 60_000);
+
+  it("one paragraph without a question throws CarouselTooShortError and writes nothing", async () => {
+    const out = path.join(dir, "too-short-paragraph");
+    await expect(renderCarousel({ brand, headline: "Título", body: "Só um parágrafo sem pergunta.", outDir: out, slides: 5 }))
+      .rejects.toBeInstanceOf(CarouselTooShortError);
+    await expect(stat(out)).rejects.toThrow();
+  });
+
+  it("explicit minSlides allows the short case and writes a 2-page PDF", async () => {
+    const out = path.join(dir, "allowed-short");
+    const result = await renderCarousel({ brand, headline: "Título", body: "Só um parágrafo sem pergunta.", outDir: out, slides: 5, minSlides: 2 });
+    expect(result.slides).toHaveLength(2);
+    const pdf = await PDFDocument.load(await readFile(result.pdfPath));
+    expect(pdf.getPageCount()).toBe(2);
+  });
+
+  it("enough text renders 5, 6 and 7 slides with matching PDF pages", async () => {
+    for (const n of [5, 6, 7]) {
+      const result = await renderCarousel({
+        brand, headline: "Título do carrossel", body: bodyWith(14), outDir: path.join(dir, `n${n}`), slides: n,
+      });
+      expect(result.slides).toHaveLength(n);
+      const pdf = await PDFDocument.load(await readFile(result.pdfPath));
+      expect(pdf.getPageCount()).toBe(n);
+    }
+  }, 120_000);
 
   it("pink highlight on the cover only when the headline has a number", async () => {
     const withNumber = await renderCarousel({

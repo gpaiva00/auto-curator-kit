@@ -91,7 +91,7 @@ export { sanitizeText } from "./text.js";
 export { resolveBrand, type ResolvedBrand } from "./brand.js";
 export { ffmpegAvailable } from "./ffmpeg.js";
 export {
-  renderCarousel, deriveCarouselSlides, fitBrutalistText, titleHasNumber, footerParts, pillSubject,
+  renderCarousel, CarouselTooShortError, deriveCarouselSlides, fitBrutalistText, titleHasNumber, footerParts, pillSubject,
   CAROUSEL_W, CAROUSEL_H, BODY_TARGET_CHARS,
   type CarouselInput, type CarouselSlide, type DerivedSlides, type FittedText,
 } from "./carousel.js";

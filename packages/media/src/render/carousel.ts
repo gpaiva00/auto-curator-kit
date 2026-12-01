@@ -43,6 +43,20 @@ export interface CarouselInput {
   subject?: string;
   /** Visual template. Only "brutalist" exists for now. */
   template?: "brutalist";
+  /** Minimum total slides required by the pilot. Default 5. */
+  minSlides?: number;
+}
+
+/** Raised before any file is written when the derivation cannot reach minSlides. */
+export class CarouselTooShortError extends Error {
+  readonly total: number;
+  readonly min: number;
+  constructor(total: number, min: number) {
+    super(`Carrossel derivado com ${total} slides; o mínimo é ${min}`);
+    this.name = "CarouselTooShortError";
+    this.total = total;
+    this.min = min;
+  }
 }
 
 export interface DerivedSlides {
@@ -385,10 +399,12 @@ async function renderSlide(
  * Same PNGs serve LinkedIn and Threads.
  */
 export async function renderCarousel(input: CarouselInput): Promise<{ slides: CarouselSlide[]; pdfPath: string }> {
-  const outDir = path.resolve(input.outDir);
-  await mkdir(outDir, { recursive: true });
   const derived = deriveCarouselSlides(input.headline, input.body, input.slides);
   const total = 1 + derived.body.length + (derived.closing ? 1 : 0);
+  const min = input.minSlides ?? 5;
+  if (total < min) throw new CarouselTooShortError(total, min);
+  const outDir = path.resolve(input.outDir);
+  await mkdir(outDir, { recursive: true });
   const items: SlideText[] = [
     { kind: "cover", text: derived.cover, index: 1 },
     ...derived.body.map((text, i) => ({ kind: "body" as const, text, index: i + 2 })),
