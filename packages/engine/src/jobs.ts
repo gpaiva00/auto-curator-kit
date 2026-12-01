@@ -63,28 +63,37 @@ const INGEST_ALERT_REASONS: Record<string, string> = {
   BROWSER_AUTH_REQUIRED: "a página pediu login; abra o Chrome dedicado e entre com a conta secundária.",
   BROWSER_NOT_AVAILABLE: "o Chrome dedicado não está aberto; rode scripts/chrome-reader.sh e entre com a conta secundária.",
 };
-const INGEST_ALERT_MS = 24 * 60 * 60 * 1000;
+const EMPTY_FEED_REASON = "não mostrou nenhuma publicação ou pediu login; confira o login no Chrome dedicado.";
 
-type IngestAlert = { source: string; code: string };
+type IngestAlert = { source: string; reason: string };
 
 function isIngestAlert(e: unknown): e is KitError & { code: string } {
   return e instanceof KitError && Object.prototype.hasOwnProperty.call(INGEST_ALERT_REASONS, e.code);
 }
 
-/** One message per ingest; per source, alerts on the OK -> failure transition and at most once every 24h while it persists. */
+function alertReason(e: KitError & { code: string }): string {
+  if (e.code === "BROWSER_AUTH_REQUIRED" && (e as { subtype?: string }).subtype === "EMPTY_FEED") return EMPTY_FEED_REASON;
+  return INGEST_ALERT_REASONS[e.code]!;
+}
+
+/**
+ * One message per ingest, only after two consecutive failing rounds for a source, and once per episode.
+ * A successful ingest clears the counters. The "sent" mark is written only when notify succeeds.
+ */
 async function notifyIngestAlerts(d: JobDeps, alerts: IngestAlert[]): Promise<void> {
-  if (!alerts.length) return;
-  const now = d.clock.now().getTime();
-  const due = alerts.filter(({ source }) => {
-    const last = d.store.kvGet(`src:${source}:ingest-alert`);
-    if (!last) return true;
-    const at = Date.parse(last);
-    return !Number.isFinite(at) || now - at >= INGEST_ALERT_MS;
-  });
+  const due: IngestAlert[] = [];
+  for (const alert of alerts) {
+    const failsKey = `src:${alert.source}:ingest-fails`;
+    const fails = Number(d.store.kvGet(failsKey) ?? 0) + 1;
+    d.store.kvSet(failsKey, String(fails));
+    if (fails >= 2 && !d.store.kvGet(`src:${alert.source}:ingest-sent`)) due.push(alert);
+  }
   if (!due.length) return;
-  for (const { source } of due) d.store.kvSet(`src:${source}:ingest-alert`, d.clock.now().toISOString());
-  const lines = due.map(({ source, code }) => `Fonte ${source}: ${INGEST_ALERT_REASONS[code]}`);
-  await notify(d, lines.length === 1 ? lines[0]! : `Ingest com ${lines.length} fontes com falha:\n${lines.join("\n")}`);
+  const lines = due.map(({ source, reason }) => `Fonte ${source}: ${reason}`);
+  const ok = await notify(d, lines.length === 1 ? lines[0]! : `Ingest com ${lines.length} fontes com falha:\n${lines.join("\n")}`);
+  if (!ok) return; // no mark: the next round retries with the counter already at 2+
+  const stamp = d.clock.now().toISOString();
+  for (const { source } of due) d.store.kvSet(`src:${source}:ingest-sent`, stamp);
 }
 
 export function sourceContext(d: JobDeps, source: Pick<Source, "name">): SourceContext {
@@ -115,10 +124,11 @@ export async function ingest(d: JobDeps, sources: Source[]): Promise<IngestResul
     } catch (e) {
       rep.error = errMsg(e);
       d.logger.warn(`ingest: fonte ${source.name} falhou: ${rep.error}`);
-      if (isIngestAlert(e)) alerts.push({ source: source.name, code: e.code });
+      if (isIngestAlert(e)) alerts.push({ source: source.name, reason: alertReason(e) });
       continue;
     }
-    d.store.kvDel(`src:${source.name}:ingest-alert`);
+    d.store.kvDel(`src:${source.name}:ingest-fails`);
+    d.store.kvDel(`src:${source.name}:ingest-sent`);
     rep.fetched = raws.length;
 
     const candidates: ReturnType<typeof RawItem.parse>[] = [];
@@ -329,11 +339,13 @@ export async function applyDraft(d: JobDeps, item: Item, draft: Draft): Promise<
   return "curated";
 }
 
-async function notify(d: JobDeps, text: string): Promise<void> {
+async function notify(d: JobDeps, text: string): Promise<boolean> {
   try {
     await d.notifier?.notify(text);
+    return true;
   } catch (e) {
     d.logger.warn(`notificação falhou: ${errMsg(e)}`);
+    return false;
   }
 }
 

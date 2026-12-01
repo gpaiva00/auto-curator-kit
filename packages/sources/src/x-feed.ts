@@ -310,7 +310,7 @@ export class XFeedSource implements Source {
     const tab = this.o.feed === "following" ? /^(following|seguindo)$/i : /^(for you|para voc[eê])$/i;
     const snap = await this.snapshot(this.session(ctx), "https://x.com/home", Math.min(8, Math.max(1, Math.ceil(listLimit / 6))), tab);
     const posts = parseArticles(snap).slice(0, listLimit);
-    if (posts.length === 0) throw new BrowserError("O X abriu sem nenhum post; provável sessão ausente no perfil do Chrome dedicado.", "AUTH_REQUIRED");
+    if (posts.length === 0) throw new BrowserError("O X abriu sem nenhum post; provável sessão ausente no perfil do Chrome dedicado.", "AUTH_REQUIRED", "EMPTY_FEED");
     const kept: XPost[] = [];
     for (const p of posts) {
       const why = xPrefilter(p, this.o);

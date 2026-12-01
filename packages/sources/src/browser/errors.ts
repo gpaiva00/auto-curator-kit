@@ -4,7 +4,7 @@ export type BrowserErrorKind = "NOT_AVAILABLE" | "AUTH_REQUIRED" | "RATE_LIMITED
 
 /** Browser-source failure. `kind` tells the caller whether to stop the whole run (everything but NOT_FOUND/FAILED). */
 export class BrowserError extends KitError {
-  constructor(message: string, readonly kind: BrowserErrorKind) {
+  constructor(message: string, readonly kind: BrowserErrorKind, readonly subtype?: "EMPTY_FEED") {
     super(message, `BROWSER_${kind}`);
     this.name = "BrowserError";
   }

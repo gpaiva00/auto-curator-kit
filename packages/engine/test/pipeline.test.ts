@@ -134,29 +134,34 @@ describe("pipeline with fakes", () => {
     expect(t.notifier.notices).toHaveLength(1);
   });
 
-  it("auth failure in a source notifies once with the source name; a second round stays quiet", async () => {
-    const src = new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") });
-    const t = setup({ sources: [src] });
+  it("a single failed ingest stays quiet; two consecutive rounds notify once and the episode stays quiet", async () => {
+    const t = setup({ sources: [new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") })] });
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(0);
     await t.app.ingestNow();
     expect(t.notifier.notices).toHaveLength(1);
-    expect(t.notifier.notices[0]).toContain("x-feed");
-    expect(t.notifier.notices[0]).toContain("login");
+    expect(t.notifier.notices[0]).toContain("Fonte x-feed:");
+    expect(t.notifier.notices[0]).toContain("a página pediu login");
+    await t.app.ingestNow();
     await t.app.ingestNow();
     expect(t.notifier.notices).toHaveLength(1);
   });
 
-  it("a recovered source clears the alert state, so a new failure notifies again", async () => {
+  it("a success resets the episode, so the next episode needs two new failures", async () => {
     const src = new FakeSource("x-feed", [], { fail: new KitError("fora do ar", "BROWSER_NOT_AVAILABLE") });
     const t = setup({ sources: [src] });
+    await t.app.ingestNow();
     await t.app.ingestNow();
     expect(t.notifier.notices).toHaveLength(1);
     (src as unknown as { opts: { fail?: Error } }).opts.fail = undefined;
     await t.app.ingestNow();
-    expect(t.notifier.notices).toHaveLength(1);
+    expect(t.store.kvGet("src:x-feed:ingest-fails")).toBeUndefined();
+    expect(t.store.kvGet("src:x-feed:ingest-sent")).toBeUndefined();
     (src as unknown as { opts: { fail?: Error } }).opts.fail = new KitError("fora do ar", "BROWSER_NOT_AVAILABLE");
     await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    await t.app.ingestNow();
     expect(t.notifier.notices).toHaveLength(2);
-    expect(t.store.kvGet("src:x-feed:ingest-alert")).toBeTruthy();
   });
 
   it("rate-limited and generic source errors do not notify", async () => {
@@ -164,13 +169,16 @@ describe("pipeline with fakes", () => {
     const broken = new FakeSource("gen", [], { fail: new Error("boom") });
     const t = setup({ sources: [slow, broken] });
     await t.app.ingestNow();
+    await t.app.ingestNow();
     expect(t.notifier.notices).toHaveLength(0);
   });
 
-  it("two sources failing in the same ingest produce one aggregated message", async () => {
+  it("two sources reaching two failures in the same round produce one aggregated message", async () => {
     const a = new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") });
     const b = new FakeSource("instagram-secundario", [], { fail: new KitError("fechado", "BROWSER_NOT_AVAILABLE") });
     const t = setup({ sources: [a, b] });
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(0);
     await t.app.ingestNow();
     expect(t.notifier.notices).toHaveLength(1);
     expect(t.notifier.notices[0]).toContain("Ingest com 2 fontes com falha:");
@@ -178,16 +186,30 @@ describe("pipeline with fakes", () => {
     expect(t.notifier.notices[0]).toContain("Fonte instagram-secundario:");
   });
 
-  it("persistent failure notifies again only after 24h", async () => {
+  it("a failed notifier does not mark the alert, so the next round retries it", async () => {
     const t = setup({ sources: [new FakeSource("x-feed", [], { fail: new KitError("login", "BROWSER_AUTH_REQUIRED") })] });
     await t.app.ingestNow();
-    expect(t.notifier.notices).toHaveLength(1);
-    t.clock.advanceMs(60 * 60 * 1000);
+    const real = t.notifier.notify.bind(t.notifier);
+    t.notifier.notify = async () => {
+      throw new Error("telegram fora");
+    };
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(0);
+    expect(t.store.kvGet("src:x-feed:ingest-sent")).toBeUndefined();
+    t.notifier.notify = real;
     await t.app.ingestNow();
     expect(t.notifier.notices).toHaveLength(1);
-    t.clock.advanceMs(24 * 60 * 60 * 1000);
+    expect(t.store.kvGet("src:x-feed:ingest-sent")).toBeTruthy();
+  });
+
+  it("empty feed text does not state that the page asked for login", async () => {
+    const empty = Object.assign(new KitError("sem posts", "BROWSER_AUTH_REQUIRED"), { subtype: "EMPTY_FEED" });
+    const t = setup({ sources: [new FakeSource("x-feed", [], { fail: empty })] });
     await t.app.ingestNow();
-    expect(t.notifier.notices).toHaveLength(2);
+    await t.app.ingestNow();
+    expect(t.notifier.notices).toHaveLength(1);
+    expect(t.notifier.notices[0]).toContain("não mostrou nenhuma publicação");
+    expect(t.notifier.notices[0]).toContain("confira o login");
   });
 
   it("regenerate re-runs the curator with feedback and re-sends; reprepare re-sends", async () => {
