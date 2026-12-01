@@ -8,4 +8,7 @@ export {
   renderMedia, renderCard, resolveTemplate, resolveBrand, ffmpegAvailable, sanitizeText,
   CARD_W, CARD_H, CARD_TALL_H, SPLIT_W, SPLIT_H, SPLIT_TALL_H,
   type RenderInput, type RenderedFile, type TemplateName, type ResolvedBrand,
+  renderCarousel, deriveCarouselSlides, fitBrutalistText, titleHasNumber, footerParts,
+  CAROUSEL_W, CAROUSEL_H, BODY_TARGET_CHARS,
+  type CarouselInput, type CarouselSlide, type DerivedSlides, type FittedText,
 } from "./render/index.js";

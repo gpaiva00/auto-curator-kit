@@ -1,0 +1,161 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PDFDocument } from "pdf-lib";
+import sharp from "sharp";
+import {
+  BODY_TARGET_CHARS,
+  CAROUSEL_H,
+  CAROUSEL_W,
+  deriveCarouselSlides,
+  fitBrutalistText,
+  footerParts,
+  renderCarousel,
+  titleHasNumber,
+  type ResolvedBrand,
+} from "../src/index.js";
+import { BRICOLAGE, loadBrutalistFonts } from "../src/render/fonts-brutalist.js";
+
+const brand: ResolvedBrand = {
+  name: "Perfil Teste",
+  handle: "@perfilteste",
+  colors: { primary: "#4A22E8", accent: "#E5173F", background: "#FFFFFF", text: "#111111" },
+  fontFamily: "Inter",
+};
+
+let dir: string;
+beforeAll(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "carousel-"));
+});
+afterAll(() => rm(dir, { recursive: true, force: true }));
+
+const bodyWith = (n: number): string =>
+  Array.from({ length: n }, (_, i) => `Parágrafo número ${i + 1} com uma frase.`).join("\n\n");
+
+async function dims(png: Buffer): Promise<[number | undefined, number | undefined, string | undefined]> {
+  const m = await sharp(png).metadata();
+  return [m.width, m.height, m.format];
+}
+
+async function hasPink(png: Buffer): Promise<boolean> {
+  const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  for (let i = 0; i < data.length; i += info.channels) {
+    if (Math.abs(data[i]! - 255) < 12 && Math.abs(data[i + 1]! - 62) < 20 && Math.abs(data[i + 2]! - 181) < 20) return true;
+  }
+  return false;
+}
+
+describe("carousel derivation", () => {
+  it("closing question leaves the body and does not repeat", () => {
+    const body = "Primeiro parágrafo. Ele tem duas frases.\n\nSegundo parágrafo com contexto.\n\nTerceiro fecha com uma pergunta?";
+    const d = deriveCarouselSlides("Título", body, 5);
+    expect(d.closing).toBe("Terceiro fecha com uma pergunta?");
+    expect(d.body.join(" ")).not.toContain("pergunta?");
+    expect(d.body).toHaveLength(3);
+  });
+
+  it("without a question the last paragraph is the closing", () => {
+    const body = "A primeira. A segunda.\n\nB primeira. B segunda.\n\nC final.";
+    const d = deriveCarouselSlides("Título", body, 5);
+    expect(d.closing).toBe("C final.");
+    expect(d.body).toHaveLength(3);
+    expect(d.body.join(" ")).not.toContain("C final.");
+  });
+
+  it("few paragraphs are split by sentence before grouping", () => {
+    const d = deriveCarouselSlides("Título", "Frase um. Frase dois. Frase três.\n\nParágrafo final.", 5);
+    expect(d.closing).toBe("Parágrafo final.");
+    expect(d.body).toEqual(["Frase um.", "Frase dois.", "Frase três."]);
+  });
+
+  it("groups consecutive paragraphs without cutting mid-sentence", () => {
+    const body = Array.from({ length: 6 }, (_, i) => `Parágrafo ${i + 1} ` + "com texto suficiente para agrupar. ".repeat(4).trim()).join("\n\n") + "\n\nFecho final.";
+    const d = deriveCarouselSlides("Título", body, 5);
+    expect(d.body).toHaveLength(3);
+    const original = new Set(body.split(/\s+/));
+    for (const slide of d.body) {
+      expect(slide.length).toBeLessThan(1e5);
+      expect(slide).toMatch(/[.!?]$/);
+      for (const word of slide.split(/\s+/)) expect(original.has(word)).toBe(true);
+    }
+    const longest = Math.max(...d.body.map((s) => s.length));
+    expect(longest).toBeGreaterThan(BODY_TARGET_CHARS * 0.4);
+  });
+
+  it("respects 5, 6 and 7 slides when there is enough text", () => {
+    for (const n of [5, 6, 7]) {
+      const d = deriveCarouselSlides("Título", bodyWith(14), n);
+      expect(1 + d.body.length + 1).toBe(n);
+    }
+  });
+});
+
+describe("brutalist pieces", () => {
+  it("highlight only exists when the title carries a number", () => {
+    expect(titleHasNumber("40% mais curto")).toBe(true);
+    expect(titleHasNumber("O texto mudou")).toBe(false);
+  });
+
+  it("footer shows handle and counter; closing also shows the brand name", () => {
+    const open = footerParts(2, 5, brand, { handle: "@marca" });
+    expect(open.left).toContain("@marca");
+    expect(open.right).toBe("2/5");
+    const close = footerParts(5, 5, brand, { handle: "@marca" }, true);
+    expect(close.left).toContain(brand.name);
+    expect(close.left).toContain("@marca");
+    expect(close.right).toBe("5/5");
+  });
+
+  it("long title and paragraph truncate only on word boundaries", async () => {
+    const fonts = loadBrutalistFonts();
+    const title = "Uma frase bastante longa ".repeat(24).trim();
+    const fitTitle = await fitBrutalistText(title, {
+      width: 864, sizes: [92, 76], maxLines: 3, lineHeight: 1.08, weight: 800, fontName: BRICOLAGE, fonts,
+    });
+    expect(fitTitle.lines).toBeLessThanOrEqual(3);
+    const titleWords = new Set(title.split(/\s+/));
+    for (const word of fitTitle.text.replace(/…$/, "").split(/\s+/)) expect(titleWords.has(word)).toBe(true);
+
+    const para = "Texto de parágrafo longo ".repeat(40).trim();
+    const fitBody = await fitBrutalistText(para, {
+      width: 864, sizes: [48, 40], maxLines: 8, lineHeight: 1.32, weight: 500, fontName: "DM Sans", fonts,
+    });
+    expect(fitBody.lines).toBeLessThanOrEqual(8);
+    const bodyWords = new Set(para.split(/\s+/));
+    for (const word of fitBody.text.replace(/…$/, "").split(/\s+/)) expect(bodyWords.has(word)).toBe(true);
+  });
+});
+
+describe("carousel render", () => {
+  it("5 slides: 5 PNGs 1080x1350 and a 5-page PDF", async () => {
+    const out = path.join(dir, "five");
+    const result = await renderCarousel({
+      brand, headline: "Título do carrossel", body: bodyWith(10), outDir: out, slides: 5,
+      footer: { handle: "@marca" },
+    });
+    expect(result.slides).toHaveLength(5);
+    for (const slide of result.slides) {
+      expect(await dims(slide.png)).toEqual([CAROUSEL_W, CAROUSEL_H, "png"]);
+      const onDisk = await readFile(slide.path);
+      expect(onDisk.length).toBe(slide.png.length);
+    }
+    const info = await stat(result.pdfPath);
+    expect(info.size).toBeGreaterThan(0);
+    const pdf = await PDFDocument.load(await readFile(result.pdfPath));
+    expect(pdf.getPageCount()).toBe(5);
+    expect(pdf.getPages()[0]!.getSize()).toEqual({ width: CAROUSEL_W, height: CAROUSEL_H });
+  }, 60_000);
+
+  it("pink highlight on the cover only when the headline has a number", async () => {
+    const withNumber = await renderCarousel({
+      brand, headline: "40% mais curto", body: bodyWith(8), outDir: path.join(dir, "with"), slides: 5,
+    });
+    expect(await hasPink(withNumber.slides[0]!.png)).toBe(true);
+
+    const withoutNumber = await renderCarousel({
+      brand, headline: "O texto mudou", body: bodyWith(8), outDir: path.join(dir, "without"), slides: 5,
+    });
+    expect(await hasPink(withoutNumber.slides[0]!.png)).toBe(false);
+  }, 120_000);
+});

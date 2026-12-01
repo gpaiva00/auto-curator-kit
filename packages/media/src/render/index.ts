@@ -90,3 +90,8 @@ export { renderCard, CARD_W, CARD_H, CARD_TALL_H, SPLIT_W, SPLIT_H, SPLIT_TALL_H
 export { sanitizeText } from "./text.js";
 export { resolveBrand, type ResolvedBrand } from "./brand.js";
 export { ffmpegAvailable } from "./ffmpeg.js";
+export {
+  renderCarousel, deriveCarouselSlides, fitBrutalistText, titleHasNumber, footerParts,
+  CAROUSEL_W, CAROUSEL_H, BODY_TARGET_CHARS,
+  type CarouselInput, type CarouselSlide, type DerivedSlides, type FittedText,
+} from "./carousel.js";
