@@ -78,7 +78,15 @@ describe("x-feed source", () => {
     );
     const src = createSource(cfg({ ownHandle: "gabriel", maxPerScan: 2 }), deps(reader));
     const items = await src.fetch(makeCtx());
-    expect(items.map((i) => i.dedupeKey)).toEqual(["x:2", "x:6"]);
+    const accepted = items.filter((i) => !i.skipReason);
+    expect(accepted.map((i) => i.dedupeKey)).toEqual(["x:2", "x:6"]);
+    // descartados voltam com motivo, para o ingest gravar como skipped
+    expect(items.filter((i) => i.skipReason).map((i) => [i.dedupeKey, i.skipReason])).toEqual([
+      ["x:3", "x: anúncio"],
+      ["x:4", "x: post próprio"],
+      ["x:5", expect.stringMatching(/^x: curto/)],
+    ]);
+    expect(items.find((i) => i.dedupeKey === "x:1")).toBeUndefined(); // cortado por maxPerScan, não é prefiltro
     expect(items[0]).toMatchObject({
       origin: "feed",
       source: "x-feed",

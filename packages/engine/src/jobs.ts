@@ -129,6 +129,9 @@ export async function ingest(d: JobDeps, sources: Source[]): Promise<IngestResul
     }
     d.store.kvDel(`src:${source.name}:ingest-fails`);
     d.store.kvDel(`src:${source.name}:ingest-sent`);
+    // Primeira varredura bem-sucedida (mesmo com 0 itens). Falha acima não grava.
+    const firstScan = !d.store.kvGet(`src:${source.name}:scanned`);
+    d.store.kvSet(`src:${source.name}:scanned`, "1");
     rep.fetched = raws.length;
 
     const candidates: ReturnType<typeof RawItem.parse>[] = [];
@@ -142,6 +145,12 @@ export async function ingest(d: JobDeps, sources: Source[]): Promise<IngestResul
       const raw = parsed.data;
       if (d.store.hasHash(sha(raw.dedupeKey))) {
         rep.duplicates++;
+        continue;
+      }
+      if (raw.skipReason) {
+        // Prefiltro da fonte: observabilidade, sem triagem e sem mudar decisão de curadoria.
+        d.store.insertRaw(raw, { status: "skipped", reason: `prefiltro: ${raw.skipReason}` });
+        rep.filtered++;
         continue;
       }
       if (raw.origin !== "manual") {
@@ -162,8 +171,9 @@ export async function ingest(d: JobDeps, sources: Source[]): Promise<IngestResul
     }
 
     candidates.sort((a, b) => engagementOf({ engagement: b.engagement }) - engagementOf({ engagement: a.engagement }));
+    const take = firstScan && p.pipeline.firstScanTake != null ? p.pipeline.firstScanTake : p.pipeline.maxNewPerSource;
     for (const [i, raw] of candidates.entries()) {
-      if (i >= p.pipeline.maxNewPerSource) {
+      if (i >= take) {
         d.store.insertRaw(raw, { status: "skipped", reason: "prefiltro: acima de maxNewPerSource" });
         rep.filtered++;
         continue;

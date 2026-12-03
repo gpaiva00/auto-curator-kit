@@ -79,6 +79,8 @@ export const RawItem = z.object({
   engagement: z.object({ likes: z.number().optional(), comments: z.number().optional(), shares: z.number().optional() }).default({}),
   /** Source-specific data, passed to the Curator as-is. */
   extra: z.record(z.unknown()).default({}),
+  /** Prefiltro da fonte: motivo para gravar como skipped sem triagem (ex.: "x: anúncio"). */
+  skipReason: z.string().optional(),
 });
 export type RawItem = z.input<typeof RawItem>;
 export type RawItemParsed = z.infer<typeof RawItem>;

@@ -2,6 +2,15 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem SemVer; antes da 1.0, minor pode quebrar e patch não.
 
+## [Não lançado]
+
+### Adicionado
+
+- **`pipeline.firstScanTake`.** Inteiro positivo opcional (padrão `null`). Na primeira varredura bem-sucedida de cada fonte, o ingest aceita até esse número de itens; as seguintes usam `maxNewPerSource`. O estado fica no banco por fonte (`src:<nome>:scanned`) e só é gravado depois de um `fetch` bem-sucedido, mesmo com 0 itens; falha de fonte não grava. O `maxPerScan` da fonte continua sendo o teto absoluto.
+- **Descartes do x-feed com motivo.** `RawItem` ganhou `skipReason` opcional. O `x-feed` devolve também os posts que o prefiltro descarta, com `skipReason` `x: <motivo>`; o ingest grava esses itens como `skipped` com `reason` `prefiltro: x: <motivo>`, conta em `filtered` e não os manda para a triagem. O dedupe roda antes, então varreduras repetidas não duplicam. É observabilidade: nenhuma decisão de curadoria muda.
+
+Compatibilidade: os dois campos são opcionais. Perfis sem `firstScanTake` continuam com `maxNewPerSource` em todas as varreduras, e fontes que não devolvem `skipReason` mantêm o comportamento antigo. A mudança visível é o motivo novo em itens `skipped` vindos do `x-feed`.
+
 ## [0.3.0] - 2026-11-20
 
 Asset `auto-curator-kit-0.3.0.tgz` · SHA-256 `f6e91165cfce53aa69bb26fd271d1d56277cc1134dc49bbc60f0bc0acc33c7c2`

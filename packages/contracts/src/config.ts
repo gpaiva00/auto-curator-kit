@@ -143,6 +143,8 @@ export const PipelineConfig = z.object({
   maxItemAgeHours: z.number().positive().default(24),
   /** Items per ingest run per source (highest engagement first). */
   maxNewPerSource: z.number().int().positive().default(15),
+  /** Na primeira varredura bem-sucedida de cada fonte, aceita até este número; null = maxNewPerSource. */
+  firstScanTake: z.number().int().positive().nullable().default(null),
   curatorPerTick: z.number().int().positive().default(3),
   maxAttempts: z.number().int().positive().default(3),
   /** Do not curate more while this many wait for a decision. */

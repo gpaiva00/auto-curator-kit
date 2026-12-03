@@ -164,12 +164,17 @@ A policy (`packages/engine/src/policy.ts`) aplica essas regras **depois** do Cur
 | `triageBatchSize` | `10` | Itens por chamada de triagem. |
 | `maxItemAgeHours` | `24` | Itens mais velhos são descartados antes da triagem; os pendentes expiram. |
 | `maxNewPerSource` | `15` | Novos itens aceitos por fonte a cada ingestão (os de maior engajamento). |
+| `firstScanTake` | `null` | Na primeira varredura bem-sucedida de cada fonte, aceita até este número de itens; `null` usa `maxNewPerSource`. O `maxPerScan` da fonte continua sendo o teto absoluto. |
 | `curatorPerTick` | `3` | Itens curados por execução do pipeline. |
 | `maxAttempts` | `3` | Falhas de LLM ou de mídia até o item ser desistido (`skipped`). |
 | `maxPendingApproval` | `5` | Não gera novos enquanto houver tantos aguardando decisão. |
 | `dailyApprovalCap` | `8` | Máximo de cartões enviados por dia. |
 | `subjectCooldownHours` | `0` | Intervalo mínimo entre posts sobre o mesmo autor (`0` = desligado). |
 | `urgentBypassScore` | `90` | Nota a partir da qual o item ignora `maxPendingApproval`. |
+
+O estado da primeira varredura fica no banco, por fonte (`src:<nome>:scanned`), e só é gravado depois de um `fetch` bem-sucedido, inclusive com 0 itens. Falha de fonte não grava, então a próxima tentativa continua valendo como primeira.
+
+Fontes que fazem prefiltro podem devolver `RawItem.skipReason` (por exemplo, o `x-feed` manda `x: <motivo>`). Esses itens são gravados como `skipped` com `reason` `prefiltro: <motivo>`, contam em `filtered` e nunca vão para a triagem; o dedupe roda antes, para não inflar em varreduras repetidas. Fontes que não usam o campo não mudam de comportamento.
 
 ### `telegram`
 

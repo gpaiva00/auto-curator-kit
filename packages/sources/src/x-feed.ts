@@ -312,15 +312,22 @@ export class XFeedSource implements Source {
     const posts = parseArticles(snap).slice(0, listLimit);
     if (posts.length === 0) throw new BrowserError("O X abriu sem nenhum post; provável sessão ausente no perfil do Chrome dedicado.", "AUTH_REQUIRED", "EMPTY_FEED");
     const kept: XPost[] = [];
+    const dropped: RawItem[] = [];
     for (const p of posts) {
       const why = xPrefilter(p, this.o);
-      if (why) this.deps.logger.debug(`${this.name}: ${p.url} ignorado (${why})`);
-      else kept.push(p);
+      if (why) {
+        this.deps.logger.debug(`${this.name}: ${p.url} ignorado (${why})`);
+        // Volta com motivo para o ingest gravar como skipped (dedupe evita inflar em varreduras repetidas).
+        dropped.push({ ...xPostToRaw(p, { origin: "feed", source: this.name, extra: { feed: this.o.feed } }), skipReason: `x: ${why}` });
+      } else kept.push(p);
     }
     // best engagement first; the cap bounds what the engine (and its LLM) sees per scan
     kept.sort((a, b) => b.likes - a.likes);
-    this.deps.logger.info(`${this.name}: ${posts.length} lidos, ${kept.length} passaram nos filtros`);
-    return kept.slice(0, this.o.maxPerScan).map((p) => xPostToRaw(p, { origin: "feed", source: this.name, extra: { feed: this.o.feed } }));
+    this.deps.logger.info(`${this.name}: ${posts.length} lidos, ${kept.length} passaram nos filtros, ${dropped.length} descartados com motivo`);
+    return [
+      ...kept.slice(0, this.o.maxPerScan).map((p) => xPostToRaw(p, { origin: "feed", source: this.name, extra: { feed: this.o.feed } })),
+      ...dropped,
+    ];
   }
 
   /** x.com / twitter.com status URL -> that post (plus the author's own continuation of the thread). */
