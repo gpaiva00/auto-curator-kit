@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PublishError } from "@auto-curator/contracts";
 import { describe, expect, it } from "vitest";
 import { BufferPublisher } from "../src/buffer.js";
@@ -377,5 +380,44 @@ describe("BufferPublisher: heurística estreita de recusa", () => {
     "Something went wrong",
   ])("não marca rejected: %s", async (message) => {
     expect(await rejectsWith(message)).toBe(false);
+  });
+});
+
+describe("BufferPublisher: fila cheia (LimitReachedError)", () => {
+  const createPostCalls = (calls: { body: any }[]) => calls.filter((c) => String(c.body?.query ?? "").includes("createPost")).length;
+
+  it("vira PublishError com limitReached e uma única chamada", async () => {
+    const { fetch, calls } = fakeFetch(bufferRoute({ createPost: () => ({ __typename: "LimitReachedError", message: "Channel queue is full" }) }));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    let err: unknown;
+    try {
+      await pub.publish(req({ destination: dest({ platform: "linkedin" }) }));
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(PublishError);
+    const pe = err as PublishError;
+    expect(pe.opts.limitReached).toBe(true);
+    expect(pe.opts.rejected).not.toBe(true);
+    expect(pe.message).toContain("Channel queue is full");
+    expect(createPostCalls(calls)).toBe(1);
+  });
+
+  it("reaproveita a URL do host no mesmo processo (caminho + tamanho + mtime)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "buffer-cache-"));
+    const file = join(dir, "a.png");
+    writeFileSync(file, "bytes");
+    let uploads = 0;
+    const host = { name: "h", supports: () => true, upload: async () => { uploads++; return "https://cdn.test/a.png"; } };
+    const { fetch, calls } = fakeFetch(bufferRoute({}));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch, mediaHost: host });
+    const media = [{ type: "image" as const, localPath: file, thirdParty: false }];
+    await pub.publish(req({ destination: dest({ platform: "linkedin" }), media }));
+    await pub.publish(req({ destination: dest({ platform: "linkedin" }), media }));
+    expect(uploads).toBe(1);
+    const assets = calls.filter((c) => String(c.body?.query ?? "").includes("createPost")).map((c) => c.body.variables.input.assets);
+    expect(assets).toHaveLength(2);
+    expect(assets[1]).toEqual(assets[0]);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

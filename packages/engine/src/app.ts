@@ -64,6 +64,17 @@ export interface TickResult {
 
 const PAUSE_KEY = "paused";
 const DEFAULT_MAX_DEFER_DAYS = 7;
+const BUFFER_HOLD = "buffer:hold-until";
+const BUFFER_HOLD_CHANNEL = "buffer:hold-until:";
+const BUFFER_NOTIFIED = "buffer:hold-notified";
+const BUFFER_NOTIFIED_CHANNEL = "buffer:hold-notified:";
+/** LimitReachedError: fila do canal cheia; 2h evita gastar createPost a cada 30 min. */
+const BUFFER_LIMIT_HOLD_MS = 2 * 60 * 60 * 1000;
+
+const itemLabel = (item: Item): string => {
+  const t = (item.draft?.headline ?? item.title ?? item.id).replace(/\s+/g, " ").trim();
+  return t.length > 60 ? `${t.slice(0, 59)}…` : t;
+};
 
 const shortReason = (s: string, max = 80): string => {
   const t = s.replace(/^Buffer:\s*/i, "").replace(/\s+/g, " ").trim();
@@ -318,6 +329,50 @@ export class App implements BotActions {
    * Publica uma vez; só quando a recusa é explícita (PublishError rejected, nada foi criado) tenta de novo no
    * mesmo destino sem mídia. Timeout, rede, 5xx e resposta ambígua seguem failed numa única chamada.
    */
+  /** Hold vigente da conta (429) ou do canal (LimitReached), o mais distante. */
+  private bufferHoldUntil(platform: string): Date | undefined {
+    const now = this.clock.now().getTime();
+    const at = (raw: string | undefined): number => {
+      const t = raw ? Date.parse(raw) : NaN;
+      return Number.isFinite(t) && t > now ? t : 0;
+    };
+    const until = Math.max(at(this.store.kvGet(BUFFER_HOLD)), at(this.store.kvGet(BUFFER_HOLD_CHANNEL + platform)));
+    return until ? new Date(until) : undefined;
+  }
+
+  /** PublishError de espera: 429 (conta) ou LimitReachedError (canal, 2h). */
+  private bufferWait(e: unknown): { until: Date; kind: "rate" | "limit"; message: string } | undefined {
+    if (!(e instanceof PublishError)) return undefined;
+    if (e.opts.limitReached) return { until: new Date(this.clock.now().getTime() + BUFFER_LIMIT_HOLD_MS), kind: "limit", message: e.message };
+    if (e.opts.retryAfterSec !== undefined) return { until: new Date(this.clock.now().getTime() + e.opts.retryAfterSec * 1000), kind: "rate", message: e.message };
+    return undefined;
+  }
+
+  /** Grava o hold e avisa uma única vez por espera (mesma chave e mesmo instante). */
+  private async setBufferHold(wait: { until: Date; kind: "rate" | "limit"; message: string }, platform: string, label: string): Promise<void> {
+    const iso = wait.until.toISOString();
+    const when = this.hhmm(wait.until);
+    if (wait.kind === "limit") {
+      this.store.kvSet(BUFFER_HOLD_CHANNEL + platform, iso);
+      if (this.store.kvGet(BUFFER_NOTIFIED_CHANNEL + platform) === iso) return;
+      this.store.kvSet(BUFFER_NOTIFIED_CHANNEL + platform, iso);
+      await this.notice(`⚠️ Buffer: limite no ${platformLabel(platform)}. O post ${label} fica na fila e volta às ${when}. Resposta do Buffer: ${shortReason(wait.message, 140)}`);
+      return;
+    }
+    this.store.kvSet(BUFFER_HOLD, iso);
+    if (this.store.kvGet(BUFFER_NOTIFIED) === iso) return;
+    this.store.kvSet(BUFFER_NOTIFIED, iso);
+    await this.notice(`⚠️ Buffer: limite de requisições. O post ${label} fica na fila e volta às ${when}.`);
+  }
+
+  private clearBufferHold(platform: string): void {
+    for (const k of [BUFFER_HOLD, BUFFER_NOTIFIED, BUFFER_HOLD_CHANNEL + platform, BUFFER_NOTIFIED_CHANNEL + platform]) this.store.kvDel(k);
+  }
+
+  private hhmm(d: Date): string {
+    return new Intl.DateTimeFormat("pt-BR", { timeZone: this.bundle.profile.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+  }
+
   private async publishWithFallback(pub: Publisher, req: PublishRequest): Promise<{ res: PublishResult; note?: string; rejected?: string }> {
     try {
       return { res: await pub.publish(req) };
@@ -351,6 +406,16 @@ export class App implements BotActions {
         outcomes.push({ platform: dest.platform, kind: "manual", error: note });
         continue;
       }
+      if (dest.publisher === "buffer") {
+        // Espera persistente: nada sai para o Buffer antes do hold; o item já nasce agendado para ele.
+        const hold = this.bufferHoldUntil(dest.platform);
+        if (hold) {
+          this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "queued", mode: dest.mode, scheduledAt: hold.toISOString() });
+          outcomes.push({ platform: dest.platform, kind: "queued", scheduledAt: hold.toISOString() });
+          buffered++;
+          continue;
+        }
+      }
       if (dest.publisher !== "manual") {
         const pub = this.d.publishers[dest.publisher];
         const now = this.clock.now();
@@ -372,12 +437,21 @@ export class App implements BotActions {
         try {
           if (!pub) throw new KitError(`publicador ${dest.publisher} não configurado`, "NO_PUBLISHER");
           const r = await this.publishWithFallback(pub, { item, destination: dest, text, firstComment: item.draft.firstComment, media });
+          if (dest.publisher === "buffer") this.clearBufferHold(dest.platform);
           this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "scheduled", externalId: r.res.externalId, mode: r.res.mode, scheduledAt: r.res.scheduledAt, note: r.note });
           outcomes.push({ platform: dest.platform, kind: "buffer", mode: r.res.mode, scheduledAt: r.res.scheduledAt, droppedMedia: r.res.droppedMedia });
           if (r.rejected) await this.notice(`⚠️ ${platformLabel(dest.platform)}: o carrossel foi recusado (${shortReason(r.rejected)}). O post saiu como texto.`);
           buffered++;
           continue;
         } catch (e) {
+          const wait = dest.publisher === "buffer" ? this.bufferWait(e) : undefined;
+          if (wait) {
+            await this.setBufferHold(wait, dest.platform, itemLabel(item));
+            this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "queued", mode: dest.mode, scheduledAt: wait.until.toISOString() });
+            outcomes.push({ platform: dest.platform, kind: "queued", scheduledAt: wait.until.toISOString() });
+            buffered++;
+            continue;
+          }
           this.log.warn(`buffer falhou (${dest.platform}): ${errMsg(e)}`);
           this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "failed", error: errMsg(e) });
           outcomes.push({ platform: dest.platform, kind: "failed", error: errMsg(e) });
@@ -399,31 +473,62 @@ export class App implements BotActions {
     return outcomes;
   }
 
-  /** Sends queued posts whose slot has come. Runs on the "publish" interval. */
+  /** Sends queued posts whose slot has come. Runs on the "publish" interval; respeita o hold do Buffer. */
   releaseDue(): Promise<string> {
     return this.exclusive(async () => {
       const now = this.clock.now();
+      const due = this.store.dueQueued(now);
       let sent = 0;
       let failed = 0;
-      for (const p of this.store.dueQueued(now)) {
+      let waitUntil: Date | undefined;
+      for (let i = 0; i < due.length; i++) {
+        const p = due[i]!;
+        const item = this.store.get(p.itemId);
+        const dest = this.bundle.profile.destinations.find((d) => d.platform === p.platform && d.publisher === p.publisher);
+        if (!item?.draft || !dest) {
+          this.log.warn(`envio da fila falhou (${p.platform}): item ou destino não existe mais`);
+          this.store.updatePublication(p.id, { status: "failed", error: "item ou destino não existe mais" });
+          failed++;
+          continue;
+        }
+        if (p.publisher === "buffer") {
+          const hold = this.bufferHoldUntil(p.platform);
+          if (hold) {
+            this.store.updatePublication(p.id, { status: "queued", scheduledAt: hold.toISOString() });
+            waitUntil = hold;
+            continue;
+          }
+        }
         try {
-          const item = this.store.get(p.itemId);
-          const dest = this.bundle.profile.destinations.find((d) => d.platform === p.platform && d.publisher === p.publisher);
           const pub = this.d.publishers[p.publisher];
-          if (!item?.draft || !dest) throw new KitError("item ou destino não existe mais", "NOT_FOUND");
           if (!pub) throw new KitError(`publicador ${p.publisher} não configurado`, "NO_PUBLISHER");
           const media = mediaForDestination(item, dest) ?? [];
           const text = composeText(item.draft, { credit: this.bundle.profile.editorial.credit });
           const r = await this.publishWithFallback(pub, { item, destination: dest, text, firstComment: item.draft.firstComment, media });
+          if (p.publisher === "buffer") this.clearBufferHold(p.platform);
           this.store.updatePublication(p.id, { status: "scheduled", externalId: r.res.externalId, mode: r.res.mode, scheduledAt: r.res.scheduledAt ?? null, error: null, note: r.note ?? null });
           if (r.rejected) await this.notice(`⚠️ ${platformLabel(dest.platform)}: o carrossel foi recusado (${shortReason(r.rejected)}). O post saiu como texto.`);
           sent++;
         } catch (e) {
+          const wait = p.publisher === "buffer" ? this.bufferWait(e) : undefined;
+          if (wait) {
+            await this.setBufferHold(wait, p.platform, itemLabel(item));
+            this.store.updatePublication(p.id, { status: "queued", scheduledAt: wait.until.toISOString() });
+            waitUntil = wait.until;
+            // 429 é da conta: para aqui e reagenda todos os seguintes. LimitReached é do canal: só os do mesmo canal.
+            for (let j = i + 1; j < due.length; j++) {
+              const q = due[j]!;
+              if (wait.kind === "rate" || q.platform === p.platform) this.store.updatePublication(q.id, { status: "queued", scheduledAt: wait.until.toISOString() });
+            }
+            if (wait.kind === "rate") break;
+            continue;
+          }
           this.log.warn(`envio da fila falhou (${p.platform}): ${errMsg(e)}`);
           this.store.updatePublication(p.id, { status: "failed", error: errMsg(e) });
           failed++;
         }
       }
+      if (waitUntil) return `fila: em espera até ${this.hhmm(waitUntil)}`;
       return `fila: ${sent} enviado(s), ${failed} com falha`;
     });
   }

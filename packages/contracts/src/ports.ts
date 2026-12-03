@@ -105,7 +105,7 @@ export interface PublishResult {
 }
 
 export class PublishError extends KitError {
-  constructor(message: string, readonly opts: { retryAfterSec?: number; fatal?: boolean; rejected?: boolean } = {}) {
+  constructor(message: string, readonly opts: { retryAfterSec?: number; fatal?: boolean; rejected?: boolean; limitReached?: boolean } = {}) {
     super(message, "PUBLISH");
     this.name = "PublishError";
   }

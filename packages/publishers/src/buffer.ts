@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import {
   errMsg,
   PublishError,
@@ -66,6 +67,8 @@ export const channelEnvName = (platform: string): string => `BUFFER_CHANNEL_${pl
 export class BufferPublisher implements Publisher {
   readonly name = "buffer";
   private readonly discovered = new Map<string, string>();
+  /** URLs já enviadas nesta instância, por caminho local + tamanho + mtime (evita subir a mesma mídia de novo). */
+  private readonly uploads = new Map<string, string>();
   private readonly f: typeof fetch;
 
   constructor(private readonly o: BufferPublisherOptions) {
@@ -114,9 +117,12 @@ export class BufferPublisher implements Publisher {
     const out = data.createPost;
     const id = out?.post?.id;
     if (!id) {
+      const msg = out?.message ?? "createPost não devolveu o post";
+      // LimitReachedError: a fila do canal encheu; nada foi criado e o wait é do canal.
+      if (out?.__typename === "LimitReachedError") throw new PublishError(`Buffer: ${msg}`, { limitReached: true });
       // Só uma recusa explícita de validação garante que nada foi criado; o resto pode ter criado o post.
       const rejected = out?.__typename === "InvalidInputError" && Boolean(out.message) && looksLikeInputRejection(out.message!);
-      throw new PublishError(`Buffer: ${out?.message ?? "createPost não devolveu o post"}`, rejected ? { rejected: true } : {});
+      throw new PublishError(`Buffer: ${msg}`, rejected ? { rejected: true } : {});
     }
 
     return { externalId: id, mode, ...(plan.dropped > 0 ? { droppedMedia: plan.dropped } : {}) };
@@ -138,8 +144,17 @@ export class BufferPublisher implements Publisher {
   }
 
   private async uploadPath(localPath: string): Promise<string> {
+    let key = localPath;
     try {
-      return await this.o.mediaHost!.upload(localPath);
+      const st = statSync(localPath);
+      key = `${localPath}:${st.size}:${st.mtimeMs}`;
+    } catch { /* arquivo sumiu: tenta sem cache */ }
+    const cached = this.uploads.get(key);
+    if (cached) return cached;
+    try {
+      const url = await this.o.mediaHost!.upload(localPath);
+      this.uploads.set(key, url);
+      return url;
     } catch (e) {
       // Antes do createPost: nada foi criado, então a recusa é segura.
       throw new PublishError(`Buffer: falha ao enviar a mídia para o host (${errMsg(e)})`, { rejected: true });

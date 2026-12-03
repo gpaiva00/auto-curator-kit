@@ -362,9 +362,21 @@ describe("fallback de carrossel no publish", () => {
     expect(t.notifier.notices).toContain("⚠️ Threads: o carrossel foi recusado (Threads não aceita álbum). O post saiu como texto.");
   });
 
+  it("rate limit entra em espera em vez de falhar", async () => {
+    const t = setup({ profile: { ...perfil(), destinations: [{ platform: "linkedin", publisher: "buffer", mode: "draft" }] } as never });
+    const id = await approved(t, [doc]);
+    const pub = new ScriptedPublisher(() => {
+      throw new PublishError("Buffer: muitas requisições", { retryAfterSec: 60 });
+    });
+    const out = await appWith(t, pub).approve(id);
+    expect(pub.calls).toHaveLength(1);
+    expect(out[0]).toMatchObject({ platform: "linkedin", kind: "queued" });
+    expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "queued" });
+    expect(t.notifier.notices.join("\n")).toContain("limite de requisições");
+  });
+
   it.each([
     ["fatal", new PublishError("Buffer: canal desconectado", { fatal: true })],
-    ["rate limit", new PublishError("Buffer: muitas requisições", { retryAfterSec: 60 })],
     ["erro comum", new Error("rede caiu")],
   ])("%s não cai para texto: falha como antes", async (_nome, err) => {
     const t = setup({ profile: { ...perfil(), destinations: [{ platform: "linkedin", publisher: "buffer", mode: "draft" }] } as never });
