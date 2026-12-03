@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { createReadStream, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -12,6 +13,7 @@ import {
   errMsg,
   type Clock,
   type Item,
+  type PreparedMedia,
   type LlmPort,
   type Logger,
   type Notifier,
@@ -416,10 +418,59 @@ export async function prepareOne(d: JobDeps, item: Item): Promise<Item> {
   if (!item.draft) throw new Error(`item ${item.id} sem rascunho`);
   const outDir = join(d.bundle.dataDir, "media", item.id);
   mkdirSync(outDir, { recursive: true });
-  const prepared = await d.preparer.prepare(item, item.draft, { profile: d.bundle.profile, profileDir: d.bundle.profileDir, outDir, logger: d.logger });
+  const raw = await d.preparer.prepare(item, item.draft, { profile: d.bundle.profile, profileDir: d.bundle.profileDir, outDir, logger: d.logger });
+  const prepared = await dedupePreparedMedia(raw, d.logger);
   d.store.setPrepared(item.id, prepared);
   if (item.status === "curated") d.store.transition(item.id, "ready", `mídia pronta (${prepared.length})`);
   return d.store.get(item.id)!;
+}
+
+/** sha256 of a file by stream, so a large video is not read whole into memory. */
+function sha256File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(path);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+/**
+ * Removes repeated files by sha256 of the bytes and type, keeping the original order.
+ * Same bytes in image and document do not collapse. Within a group, a generic entry (no platform) covers every
+ * destination, so it wins and the platform variants are dropped; without a generic entry, one per platform stays.
+ * The representative sits at the first index of its group. Unreadable files are kept and logged.
+ */
+export async function dedupePreparedMedia(media: PreparedMedia[], logger: Pick<Logger, "warn">): Promise<PreparedMedia[]> {
+  const kept: { index: number; m: PreparedMedia }[] = [];
+  const groups = new Map<string, { first: number; items: { index: number; m: PreparedMedia }[] }>();
+  for (const [index, m] of media.entries()) {
+    let hash: string;
+    try {
+      hash = await sha256File(m.localPath);
+    } catch (e) {
+      logger.warn(`dedupe de mídia: não consegui ler ${m.localPath}; mantendo o item (${errMsg(e)})`);
+      kept.push({ index, m });
+      continue;
+    }
+    const key = `${hash}\u0000${m.type}`;
+    const group = groups.get(key);
+    if (group) group.items.push({ index, m });
+    else groups.set(key, { first: index, items: [{ index, m }] });
+  }
+  for (const group of groups.values()) {
+    const generic = group.items.find((it) => it.m.platform == null);
+    if (generic) {
+      kept.push({ index: group.first, m: generic.m });
+      continue;
+    }
+    const byPlatform = new Map<string, { index: number; m: PreparedMedia }>();
+    for (const it of group.items) if (it.m.platform != null && !byPlatform.has(it.m.platform)) byPlatform.set(it.m.platform, it);
+    for (const it of byPlatform.values()) kept.push(it);
+  }
+  kept.sort((a, b) => a.index - b.index);
+  return kept.map((it) => it.m);
 }
 
 export interface PrepareResult {
