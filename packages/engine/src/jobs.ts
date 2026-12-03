@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { createReadStream, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
@@ -419,10 +419,21 @@ export async function prepareOne(d: JobDeps, item: Item): Promise<Item> {
   const outDir = join(d.bundle.dataDir, "media", item.id);
   mkdirSync(outDir, { recursive: true });
   const raw = await d.preparer.prepare(item, item.draft, { profile: d.bundle.profile, profileDir: d.bundle.profileDir, outDir, logger: d.logger });
-  const prepared = dedupePreparedMedia(raw, d.logger);
+  const prepared = await dedupePreparedMedia(raw, d.logger);
   d.store.setPrepared(item.id, prepared);
   if (item.status === "curated") d.store.transition(item.id, "ready", `mídia pronta (${prepared.length})`);
   return d.store.get(item.id)!;
+}
+
+/** sha256 of a file by stream, so a large video is not read whole into memory. */
+function sha256File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(path);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
 }
 
 /**
@@ -430,13 +441,13 @@ export async function prepareOne(d: JobDeps, item: Item): Promise<Item> {
  * The key is hash + platform, so equal bytes for different destinations stay; no platform means the same hash dedupes.
  * An unreadable file is kept (and logged), so a bad path never drops media or breaks the prepare step.
  */
-export function dedupePreparedMedia(media: PreparedMedia[], logger: Pick<Logger, "warn">): PreparedMedia[] {
+export async function dedupePreparedMedia(media: PreparedMedia[], logger: Pick<Logger, "warn">): Promise<PreparedMedia[]> {
   const seen = new Set<string>();
   const out: PreparedMedia[] = [];
   for (const m of media) {
     let hash: string;
     try {
-      hash = createHash("sha256").update(readFileSync(m.localPath)).digest("hex");
+      hash = await sha256File(m.localPath);
     } catch (e) {
       logger.warn(`dedupe de mídia: não consegui ler ${m.localPath}; mantendo o item (${errMsg(e)})`);
       out.push(m);
