@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CdpPageReader, RateLimiter, resolveCdpUrl, type TabPage } from "../src/browser/cdp.js";
+import { CdpPageReader, RateLimiter, ensurePageTarget, resolveCdpUrl, type TabPage } from "../src/browser/cdp.js";
 
 describe("resolveCdpUrl", () => {
   it("defaults to 127.0.0.1:9222 and refuses non-loopback hosts", () => {
@@ -74,7 +74,7 @@ describe("CdpPageReader", () => {
 
   it("opens a tab, navigates, clicks, waits, scrolls, evaluates and always cleans up", async () => {
     const { log, connect } = fakeTab();
-    const r = new CdpPageReader({ cdpUrl: "http://127.0.0.1:9222", connect, sleep: async () => {}, random: () => 0 });
+    const r = new CdpPageReader({ cdpUrl: "http://127.0.0.1:9222", connect, ensurePage: async () => {}, sleep: async () => {}, random: () => 0 });
     const out = await r.read<{ script: string }>({ url: "https://x.com/home", script: "1+1", readySelector: "article", clickTab: /a/, scrolls: 2 });
     expect(out).toEqual({ script: "1+1" });
     expect(log).toEqual(["goto https://x.com/home", "clickTab", "wait article", "mouse", "wheel", "wheel", "evaluate", "closeTab", "disconnect"]);
@@ -99,5 +99,69 @@ describe("CdpPageReader", () => {
 
   it("rejects a non-loopback debugger URL", () => {
     expect(() => new CdpPageReader({ cdpUrl: "http://example.com:9222" })).toThrow();
+  });
+});
+
+describe("recuperação quando o Chrome fica sem aba", () => {
+  const listFetch = (pages: unknown[], onVersion?: () => void) => (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.endsWith("/json/list")) return new Response(JSON.stringify(pages), { status: 200 });
+    onVersion?.();
+    return new Response(JSON.stringify({ webSocketDebuggerUrl: "ws://fake/browser" }), { status: 200 });
+  }) as typeof fetch;
+
+  it("sem page: cria uma aba minimizada, em segundo plano, sem foco", async () => {
+    const calls: { method: string; params: any }[] = [];
+    await ensurePageTarget({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: listFetch([]),
+      connectCdp: async () => ({ send: async (method, params) => { calls.push({ method, params }); return {}; }, close: () => {} }),
+    });
+    expect(calls.map((c) => c.method)).toEqual(["Target.createTarget"]);
+    expect(calls[0]!.params).toMatchObject({ newWindow: true, windowState: "minimized", background: true, focus: false });
+  });
+
+  it("com page existente: não cria nada", async () => {
+    let connected = 0;
+    await ensurePageTarget({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: listFetch([{ type: "page", url: "https://x.com/" }]),
+      connectCdp: async () => { connected++; return { send: async () => ({}), close: () => {} }; },
+    });
+    expect(connected).toBe(0);
+  });
+
+  it("erro de contexto na primeira leitura: cria a página e passa na segunda", async () => {
+    const log: string[] = [];
+    let attempts = 0;
+    const tab: TabPage = {
+      goto: async () => {}, clickTab: async () => {}, waitForSelector: async () => {}, moveMouse: async () => {},
+      wheel: async () => {}, evaluate: async () => ({ ok: true }), close: async () => {},
+    };
+    const r = new CdpPageReader({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: listFetch([{ type: "page" }]),
+      sleep: async () => {}, random: () => 0,
+      ensurePage: async () => void log.push("ensure"),
+      connect: async () => ({
+        newTab: async () => { attempts++; if (attempts === 1) throw new Error("Browser context management is not supported"); return tab; },
+        close: async () => {},
+      }),
+    });
+    expect(await r.read({ url: "https://x.com", script: "1" })).toEqual({ ok: true });
+    expect(attempts).toBe(2);
+    expect(log.filter((x) => x === "ensure").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("falha ao criar a página vira NOT_AVAILABLE com a dica", async () => {
+    const r = new CdpPageReader({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: listFetch([]),
+      ensurePage: async () => { throw new Error("createTarget failed"); },
+      connect: async () => ({ newTab: async () => { throw new Error("Browser context management is not supported"); }, close: async () => {} }),
+    });
+    const err = (await r.read({ url: "https://x.com", script: "1" }).catch((e) => e)) as { kind?: string; message: string };
+    expect(err).toMatchObject({ kind: "NOT_AVAILABLE" });
+    expect(err.message).toMatch(/chrome-reader\.sh/);
   });
 });

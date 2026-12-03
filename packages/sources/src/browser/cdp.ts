@@ -7,6 +7,65 @@ export { BrowserError, isStopError } from "./errors.js";
 export { RateLimiter } from "./limiter.js";
 
 export const DEFAULT_CDP_URL = "http://127.0.0.1:9222";
+const BROWSER_HINT = "O Chrome dedicado não está aberto. Rode scripts/chrome-reader.sh e entre com a conta secundária.";
+
+/** Minimal DevTools client used to create a tab when Chrome answers but has no page target. */
+export interface CdpClient {
+  send(method: string, params?: object): Promise<unknown>;
+  close(): void;
+}
+
+function defaultCdpClient(url: string): Promise<CdpClient> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
+    let seq = 0;
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(String(ev.data)) as { id?: number; result?: unknown; error?: { message: string } };
+      const p = m.id !== undefined ? pending.get(m.id) : undefined;
+      if (!p) return;
+      pending.delete(m.id!);
+      if (m.error) p.fail(new Error(m.error.message));
+      else p.ok(m.result);
+    };
+    ws.onopen = () => resolve({
+      send: (method, params = {}) => new Promise((ok, fail) => {
+        const id = ++seq;
+        pending.set(id, { ok, fail });
+        ws.send(JSON.stringify({ id, method, params }));
+      }),
+      close: () => ws.close(),
+    });
+    ws.onerror = () => reject(new Error("DevTools websocket failed"));
+  });
+}
+
+export interface EnsurePageOptions {
+  cdpUrl: string;
+  fetch?: typeof fetch;
+  connectCdp?: (url: string) => Promise<CdpClient>;
+}
+
+/**
+ * Chrome can stay up with zero page targets (all tabs closed), which breaks Playwright's contexts.
+ * When /json/list has no page, creates one through the browser CDP, already minimized, in the background,
+ * without focus or bringToFront. Reuses the page afterwards: it only creates when there is none.
+ */
+export async function ensurePageTarget(o: EnsurePageOptions): Promise<void> {
+  const f = o.fetch ?? fetch;
+  const listRes = await f(new URL("/json/list", o.cdpUrl), { signal: AbortSignal.timeout(2500) });
+  const list = (await listRes.json()) as { type?: string }[];
+  if (Array.isArray(list) && list.some((t) => t.type === "page")) return;
+  const version = (await (await f(new URL("/json/version", o.cdpUrl), { signal: AbortSignal.timeout(2500) })).json()) as { webSocketDebuggerUrl: string };
+  const cdp = await (o.connectCdp ?? defaultCdpClient)(version.webSocketDebuggerUrl);
+  try {
+    await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "minimized", background: true, focus: false });
+  } finally {
+    cdp.close();
+  }
+}
+
+const isContextError = (e: unknown): boolean => /Browser context management is not supported|sem contexto de navegação|context management/i.test(e instanceof Error ? e.message : String(e));
 
 /** The debug port gives full control of the browser: only loopback is accepted. */
 export function resolveCdpUrl(env: NodeJS.ProcessEnv): string {
@@ -71,6 +130,8 @@ export interface CdpReaderOptions {
   connect?: (cdpUrl: string) => Promise<Connection>;
   /** Opens the dedicated Chrome when its port is down (see launch.ts). Never throws. */
   launch?: () => Promise<void>;
+  /** Test seam: makes sure a page target exists. Defaults to ensurePageTarget. */
+  ensurePage?: () => Promise<void>;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -113,9 +174,36 @@ export class CdpPageReader implements PageReader {
     }
   }
 
+  private ensurePage(): Promise<void> {
+    return (this.o.ensurePage ?? (() => ensurePageTarget({ cdpUrl: this.o.cdpUrl, fetch: this.f })))();
+  }
+
   async read<T>(req: PageRequest): Promise<T> {
-    if (!(await this.isAvailable())) {
-      throw new BrowserError("O Chrome dedicado não está aberto. Rode scripts/chrome-reader.sh e entre com a conta secundária.", "NOT_AVAILABLE");
+    if (!(await this.isAvailable())) throw new BrowserError(BROWSER_HINT, "NOT_AVAILABLE");
+    try {
+      return await this.readOnce(req);
+    } catch (e) {
+      if (!isContextError(e)) throw e;
+    }
+    // Chrome answered but had no page for Playwright (context error): create one and try once more.
+    try {
+      await this.ensurePage();
+    } catch {
+      throw new BrowserError(BROWSER_HINT, "NOT_AVAILABLE");
+    }
+    try {
+      return await this.readOnce(req);
+    } catch (e) {
+      if (isContextError(e)) throw new BrowserError(BROWSER_HINT, "NOT_AVAILABLE");
+      throw e;
+    }
+  }
+
+  private async readOnce<T>(req: PageRequest): Promise<T> {
+    try {
+      await this.ensurePage();
+    } catch {
+      throw new BrowserError(BROWSER_HINT, "NOT_AVAILABLE");
     }
     const conn = await (this.o.connect ?? connectPlaywright)(this.o.cdpUrl);
     try {
