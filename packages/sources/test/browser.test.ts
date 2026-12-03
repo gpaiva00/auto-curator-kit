@@ -118,7 +118,38 @@ describe("recuperação quando o Chrome fica sem aba", () => {
       connectCdp: async () => ({ send: async (method, params) => { calls.push({ method, params }); return {}; }, close: () => {} }),
     });
     expect(calls.map((c) => c.method)).toEqual(["Target.createTarget"]);
-    expect(calls[0]!.params).toMatchObject({ newWindow: true, windowState: "minimized", background: true, focus: false });
+    expect(calls[0]!.params).toMatchObject({ newWindow: true, windowState: "minimized", background: true });
+    expect(calls[0]!.params).not.toHaveProperty("focus");
+  });
+
+  it("createTarget com parâmetro recusado: tenta o mínimo uma vez", async () => {
+    const calls: { method: string; params: any }[] = [];
+    await ensurePageTarget({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: listFetch([]),
+      connectCdp: async () => ({
+        send: async (method, params) => {
+          calls.push({ method, params });
+          if (calls.length === 1) throw new Error("Invalid parameters");
+          return {};
+        },
+        close: () => {},
+      }),
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.params).toMatchObject({ windowState: "minimized" });
+    expect(calls[1]!.params).toEqual({ url: "about:blank", newWindow: true, background: true });
+  });
+
+  it("se as duas criações falharem, propaga o erro", async () => {
+    const closes: number[] = [];
+    const err = await ensurePageTarget({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: listFetch([]),
+      connectCdp: async () => ({ send: async () => { throw new Error("Invalid parameters"); }, close: () => closes.push(1) }),
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(closes).toHaveLength(1);
   });
 
   it("com page existente: não cria nada", async () => {

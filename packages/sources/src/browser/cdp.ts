@@ -59,7 +59,12 @@ export async function ensurePageTarget(o: EnsurePageOptions): Promise<void> {
   const version = (await (await f(new URL("/json/version", o.cdpUrl), { signal: AbortSignal.timeout(2500) })).json()) as { webSocketDebuggerUrl: string };
   const cdp = await (o.connectCdp ?? defaultCdpClient)(version.webSocketDebuggerUrl);
   try {
-    await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "minimized", background: true, focus: false });
+    try {
+      await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "minimized", background: true });
+    } catch {
+      // Parâmetro recusado por outra versão do Chrome: tenta o mínimo documentado.
+      await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, background: true });
+    }
   } finally {
     cdp.close();
   }
