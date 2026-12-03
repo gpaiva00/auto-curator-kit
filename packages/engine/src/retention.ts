@@ -1,4 +1,4 @@
-import { PublishError, type Item, type MediaHost, type MediaUpload, type Publication } from "@auto-curator/contracts";
+import { PublishError, type BatchStatusResult, type Item, type MediaHost, type MediaUpload, type Publication } from "@auto-curator/contracts";
 import type { RetentionConfig } from "@auto-curator/contracts";
 
 export type BufferState = "pending" | "published" | "error" | "deleted" | "unknown";
@@ -177,12 +177,12 @@ export interface BufferStatusPollResult {
 }
 
 /**
- * Consulta o status dos posts já vencidos, respeitando o teto diário. A API usada não tem consulta
- * por vários ids nesta integração, então é uma chamada por post. Em 429, para e devolve pausedUntil.
+ * Consulta o status dos posts já vencidos, respeitando o teto diário. No lote, o teto é o orçamento
+ * de requisições repassado ao publisher, que conta cada página. Em 429, para e devolve pausedUntil.
  */
 export async function pollBufferStatuses(args: {
-  /** Lote: uma listagem por organização no ciclo (preferido). */
-  statuses?: (ids: string[]) => Promise<Map<string, string>>;
+  /** Lote: uma listagem por organização no ciclo (preferido). `maxCalls` limita as requisições. */
+  statuses?: (ids: string[], opts?: { maxCalls?: number }) => Promise<BatchStatusResult | Map<string, string>>;
   /** Fallback por id (compatibilidade). */
   status?: (externalId: string) => Promise<{ status: string } | undefined>;
   queries: BufferStatusQuery[];
@@ -198,15 +198,18 @@ export async function pollBufferStatuses(args: {
 
   if (args.statuses) {
     try {
-      const map = await args.statuses(args.queries.map((q) => q.externalId));
+      const r = await args.statuses(args.queries.map((q) => q.externalId), { maxCalls: room });
+      const map = r instanceof Map ? r : r.statuses;
+      const calls = r instanceof Map ? 1 : r.calls;
       for (const q of args.queries) results.push({ ...q, status: map.get(q.externalId) ?? "unknown" });
-      return { results, skipped: 0, calls: 1 };
+      return { results, skipped: 0, calls };
     } catch (e) {
+      const calls = e instanceof PublishError ? (e.opts.calls ?? 1) : 1;
       if (e instanceof PublishError && e.opts.retryAfterSec !== undefined && e.opts.retryAfterSec !== null) {
-        return { results, skipped, pausedUntil: new Date(args.now.getTime() + e.opts.retryAfterSec * 1000).toISOString(), calls: 1 };
+        return { results, skipped, pausedUntil: new Date(args.now.getTime() + e.opts.retryAfterSec * 1000).toISOString(), calls };
       }
       for (const q of args.queries) results.push({ ...q, status: "unknown" });
-      return { results, skipped: 0, calls: 1 };
+      return { results, skipped: 0, calls };
     }
   }
 
@@ -229,8 +232,9 @@ export async function pollBufferStatuses(args: {
 }
 
 /**
- * Estimativa de chamadas/dia com o lote: uma listagem por organização por ciclo (2h = 12 ciclos;
- * 2 chamadas por ciclo cobre uma paginação). A publicação continua uma chamada por post.
+ * Estimativa de chamadas/dia com o lote: cada página de 100 posts conta 1 requisição, e
+ * `batchCallsPerOrg` é o número de páginas por organização por ciclo (2h = 12 ciclos).
+ * A publicação continua uma chamada por post. A consulta de organizações é cacheada por processo.
  */
 export function estimateBufferStatusCalls(
   postsPerDay: number,
@@ -249,6 +253,6 @@ export function estimateBufferStatusCalls(
     perDay,
     per30Days,
     headroom30Days: 3000 - per30Days,
-    note: "lote: 1 listagem por organização por ciclo (2h); paginação só se hasNextPage",
+    note: "lote: cada página de 100 posts conta 1 requisição; paginação só se hasNextPage; o teto diário interrompe antes de estourar",
   };
 }

@@ -12,6 +12,7 @@ loadProfile
 run
 == auto-curator-kit/contracts
 ApprovalUiConfig
+BatchStatusResult
 BotActions
 BrandConfig
 CarouselConfig

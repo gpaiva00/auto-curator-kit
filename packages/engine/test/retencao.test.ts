@@ -226,6 +226,26 @@ describe("retenção: consulta ao Buffer", () => {
     expect(r.skipped).toBe(0);
   });
 
+  it("lote conta cada página e repassa o orçamento restante do dia", async () => {
+    const budgets: (number | undefined)[] = [];
+    const r = await pollBufferStatuses({
+      statuses: async (_ids, opts) => {
+        budgets.push(opts?.maxCalls);
+        return { statuses: new Map([["e1", "published"]]), calls: 3, capped: true };
+      },
+      queries: [
+        { itemId: "i1", externalId: "e1" },
+        { itemId: "i2", externalId: "e2" },
+      ],
+      dailyCap: 10,
+      usedToday: 4,
+      now,
+    });
+    expect(budgets).toEqual([6]);
+    expect(r.calls).toBe(3);
+    expect(r.results.map((x) => x.status)).toEqual(["published", "unknown"]);
+  });
+
   it("429 no lote pausa e respeita o retry-after", async () => {
     const r = await pollBufferStatuses({
       statuses: async () => {
@@ -238,6 +258,19 @@ describe("retenção: consulta ao Buffer", () => {
     expect(r.pausedUntil).toBe("2026-11-14T15:02:00.000Z");
     expect(r.results).toEqual([]);
     expect(r.calls).toBe(1);
+  });
+
+  it("429 no lote conta as requisições já feitas antes do erro", async () => {
+    const r = await pollBufferStatuses({
+      statuses: async () => {
+        throw new PublishError("Buffer: rate limit", { retryAfterSec: 120, fatal: true, calls: 3 });
+      },
+      queries: [{ itemId: "i1", externalId: "e1" }],
+      dailyCap: 60,
+      now,
+    });
+    expect(r.calls).toBe(3);
+    expect(r.pausedUntil).toBe("2026-11-14T15:02:00.000Z");
   });
 });
 

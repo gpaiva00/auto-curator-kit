@@ -105,10 +105,18 @@ export interface PublishResult {
 }
 
 export class PublishError extends KitError {
-  constructor(message: string, readonly opts: { retryAfterSec?: number; fatal?: boolean; rejected?: boolean; limitReached?: boolean } = {}) {
+  constructor(message: string, readonly opts: { retryAfterSec?: number; fatal?: boolean; rejected?: boolean; limitReached?: boolean; calls?: number } = {}) {
     super(message, "PUBLISH");
     this.name = "PublishError";
   }
+}
+
+/** Result of a batch status lookup. `calls` conta requisições HTTP reais: cada página conta 1. */
+export interface BatchStatusResult {
+  statuses: Map<string, string>;
+  calls: number;
+  /** true quando o orçamento (`maxCalls`) acabou antes da listagem terminar. */
+  capped?: boolean;
 }
 
 /** Schedules/publishes on one platform. Only "buffer" today; "manual" is handled by the engine + Telegram. */
@@ -120,7 +128,7 @@ export interface Publisher {
   /** Optional: current state of a published/scheduled post, for media retention. */
   status?(externalId: string): Promise<{ status: string } | undefined>;
   /** Optional: batch state (one provider listing per organization), for media retention. */
-  statuses?(ids: string[]): Promise<Map<string, string>>;
+  statuses?(ids: string[], opts?: { maxCalls?: number }): Promise<BatchStatusResult | Map<string, string>>;
 }
 
 /** Turns a local file into a public URL a provider can fetch (R2, imgbb...). */

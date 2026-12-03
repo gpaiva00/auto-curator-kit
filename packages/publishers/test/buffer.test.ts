@@ -478,9 +478,10 @@ describe("BufferPublisher: lote de status", () => {
   it("mapeia sent, error e scheduled; id ausente não entra no Map", async () => {
     const net = batchNet([{ edges: [{ id: "a", status: "sent" }, { id: "b", status: "error" }, { id: "c", status: "scheduled" }], hasNextPage: false }]);
     const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
-    const map = await pub.statuses!(["a", "b", "c", "z"]);
-    expect([...map.entries()].sort()).toEqual([["a", "published"], ["b", "error"], ["c", "pending"]]);
-    expect(map.has("z")).toBe(false);
+    const r = await pub.statuses(["a", "b", "c", "z"]);
+    expect([...r.statuses.entries()].sort()).toEqual([["a", "published"], ["b", "error"], ["c", "pending"]]);
+    expect(r.statuses.has("z")).toBe(false);
+    expect(r.calls).toBe(2); // 1 organizações + 1 página
   });
 
   it("pagina quando hasNextPage", async () => {
@@ -489,17 +490,44 @@ describe("BufferPublisher: lote de status", () => {
       { edges: [{ id: "b", status: "draft" }], hasNextPage: false },
     ]);
     const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
-    const map = await pub.statuses!(["a", "b"]);
-    expect(map.get("a")).toBe("published");
-    expect(map.get("b")).toBe("pending");
+    const r = await pub.statuses(["a", "b"]);
+    expect(r.statuses.get("a")).toBe("published");
+    expect(r.statuses.get("b")).toBe("pending");
     expect(net.postsCalls).toBe(2);
+    expect(r.calls).toBe(3); // 1 organizações + 2 páginas
   });
 
   it("reaproveita a listagem no mesmo ciclo", async () => {
     const net = batchNet([{ edges: [{ id: "a", status: "sent" }, { id: "b", status: "sent" }], hasNextPage: false }]);
     const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
-    await pub.statuses!(["a"]);
-    await pub.statuses!(["b"]);
+    const first = await pub.statuses(["a"]);
+    const second = await pub.statuses(["b"]);
     expect(net.postsCalls).toBe(1);
+    expect(first.calls).toBe(2);
+    expect(second.calls).toBe(0); // cache do ciclo: nenhuma requisição
+  });
+
+  it("o teto é orçamento real: para antes da página que estouraria", async () => {
+    const net = batchNet([
+      { edges: [{ id: "a", status: "sent" }], hasNextPage: true, endCursor: "c1" },
+      { edges: [{ id: "b", status: "sent" }], hasNextPage: false },
+    ]);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
+    const r = await pub.statuses(["a", "b"], { maxCalls: 2 });
+    expect(r.calls).toBe(2); // 1 organizações + 1 página
+    expect(r.capped).toBe(true);
+    expect(r.statuses.get("a")).toBe("published");
+    expect(r.statuses.has("b")).toBe(false);
+    expect(net.postsCalls).toBe(1);
+  });
+
+  it("orçamento 1 gasta só na consulta de organizações e não pagina", async () => {
+    const net = batchNet([{ edges: [{ id: "a", status: "sent" }], hasNextPage: false }]);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
+    const r = await pub.statuses(["a"], { maxCalls: 1 });
+    expect(r.calls).toBe(1);
+    expect(r.capped).toBe(true);
+    expect(r.statuses.size).toBe(0);
+    expect(net.postsCalls).toBe(0);
   });
 });

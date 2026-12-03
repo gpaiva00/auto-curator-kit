@@ -4,6 +4,7 @@ import {
   PublishError,
   charCount,
   destinationMaxChars,
+  type BatchStatusResult,
   type Destination,
   type MediaHost,
   type MediaUpload,
@@ -170,46 +171,69 @@ export class BufferPublisher implements Publisher {
   }
 
   /**
-   * Status em lote para a retenção: uma consulta por organização (paginada só se hasNextPage),
-   * com cache curto para o mesmo ciclo. Devolve só os ids encontrados.
+   * Status em lote para a retenção: uma listagem por organização (paginada só se hasNextPage),
+   * com cache curto para o mesmo ciclo. Devolve só os ids encontrados e conta cada requisição
+   * HTTP real (consulta de organizações e cada página contam 1). Com `maxCalls`, para antes de
+   * estourar o orçamento e devolve `capped: true`.
    */
-  async statuses(ids: string[]): Promise<Map<string, string>> {
+  async statuses(ids: string[], opts: { maxCalls?: number } = {}): Promise<BatchStatusResult> {
+    const maxCalls = opts.maxCalls ?? Number.POSITIVE_INFINITY;
     const wanted = new Set(ids);
     const out = new Map<string, string>();
-    if (!wanted.size) return out;
+    if (!wanted.size) return { statuses: out, calls: 0 };
+    if (maxCalls < 1) return { statuses: out, calls: 0, capped: true };
     if (this.batchCache && Date.now() - this.batchCache.at < 60_000) {
       for (const id of wanted) {
         const st = this.batchCache.statuses.get(id);
         if (st) out.set(id, st);
       }
-      return out;
+      return { statuses: out, calls: 0 };
     }
-    const orgs = await this.organizations();
-    const found = new Map<string, string>();
-    for (const orgId of orgs) {
-      let after: string | undefined;
-      for (let page = 0; page < 5; page++) {
-        const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { status: [scheduled, sent, error] }, sort: [{ field: createdAt, direction: desc }] }, first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { id status } } pageInfo { hasNextPage endCursor } } }`;
-        const data = await this.gql<{ posts?: { edges?: { node?: { id?: string; status?: string } }[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } }>(q);
-        for (const e of data.posts?.edges ?? []) {
-          const id = e.node?.id;
-          if (!id) continue;
-          const raw = String(e.node?.status ?? "");
-          this.logRawStatus(raw);
-          found.set(id, normalizeBufferStatus(raw));
-        }
-        if (!data.posts?.pageInfo?.hasNextPage) break;
-        after = data.posts.pageInfo.endCursor;
-        if (!after) break;
-        if ([...wanted].every((id) => found.has(id))) break;
+    let calls = 0;
+    let capped = false;
+    try {
+      const orgs: string[] = [];
+      if (this.orgsCache) {
+        orgs.push(...this.orgsCache);
+      } else {
+        if (calls >= maxCalls) return { statuses: out, calls, capped: true };
+        calls++;
+        orgs.push(...(await this.organizations()));
       }
+      const found = new Map<string, string>();
+      outer: for (const orgId of orgs) {
+        let after: string | undefined;
+        for (let page = 0; page < 5; page++) {
+          if (calls >= maxCalls) {
+            capped = true;
+            break outer;
+          }
+          calls++;
+          const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { status: [scheduled, sent, error] }, sort: [{ field: createdAt, direction: desc }] }, first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { id status } } pageInfo { hasNextPage endCursor } } }`;
+          const data = await this.gql<{ posts?: { edges?: { node?: { id?: string; status?: string } }[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } }>(q);
+          for (const e of data.posts?.edges ?? []) {
+            const id = e.node?.id;
+            if (!id) continue;
+            const raw = String(e.node?.status ?? "");
+            this.logRawStatus(raw);
+            found.set(id, normalizeBufferStatus(raw));
+          }
+          if (!data.posts?.pageInfo?.hasNextPage) break;
+          after = data.posts.pageInfo.endCursor;
+          if (!after) break;
+          if ([...wanted].every((id) => found.has(id))) break;
+        }
+      }
+      if (!capped) this.batchCache = { at: Date.now(), statuses: found };
+      for (const id of wanted) {
+        const st = found.get(id);
+        if (st) out.set(id, st);
+      }
+      return { statuses: out, calls, capped: capped || undefined };
+    } catch (e) {
+      if (e instanceof PublishError) e.opts.calls = calls;
+      throw e;
     }
-    this.batchCache = { at: Date.now(), statuses: found };
-    for (const id of wanted) {
-      const st = found.get(id);
-      if (st) out.set(id, st);
-    }
-    return out;
   }
 
   private async organizations(): Promise<string[]> {
