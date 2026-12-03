@@ -407,16 +407,6 @@ export class App implements BotActions {
         outcomes.push({ platform: dest.platform, kind: "manual", error: note });
         continue;
       }
-      if (dest.publisher === "buffer") {
-        // Espera persistente: nada sai para o Buffer antes do hold; o item já nasce agendado para ele.
-        const hold = this.bufferHoldUntil(dest.platform);
-        if (hold) {
-          this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "queued", mode: dest.mode, scheduledAt: hold.toISOString() });
-          outcomes.push({ platform: dest.platform, kind: "queued", scheduledAt: hold.toISOString() });
-          buffered++;
-          continue;
-        }
-      }
       if (dest.publisher !== "manual") {
         const pub = this.d.publishers[dest.publisher];
         const now = this.clock.now();
@@ -428,10 +418,13 @@ export class App implements BotActions {
           outcomes.push({ platform: dest.platform, kind: "manual", error: note });
           continue;
         }
-        if (slot.getTime() > now.getTime()) {
-          // Channel interval or window says "not yet": keep it locally until releaseDue() sends it.
-          this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "queued", mode: dest.mode, scheduledAt: slot.toISOString() });
-          outcomes.push({ platform: dest.platform, kind: "queued", scheduledAt: slot.toISOString() });
+        // Espera do Buffer não fura o teto nem a janela: agenda no mais tarde entre o slot e o hold.
+        const hold = dest.publisher === "buffer" ? this.bufferHoldUntil(dest.platform) : undefined;
+        const at = hold && hold.getTime() > slot.getTime() ? hold : slot;
+        if (at.getTime() > now.getTime()) {
+          // Channel interval, window or Buffer hold says "not yet": keep it locally until releaseDue() sends it.
+          this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "queued", mode: dest.mode, scheduledAt: at.toISOString() });
+          outcomes.push({ platform: dest.platform, kind: "queued", scheduledAt: at.toISOString() });
           buffered++;
           continue;
         }

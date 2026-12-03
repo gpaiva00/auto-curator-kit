@@ -113,6 +113,57 @@ describe("limite do Buffer: approve", () => {
     expect(loneSurrogate.test(msg)).toBe(false);
   });
 
+  it("hold ativo não fura o teto: sem vaga no destino, vai para manual", async () => {
+    const t = setup({ profile: { destinations: [{ ...DEST("linkedin"), dailyCap: 1, maxDeferDays: 0 }] } as never });
+    const first = await pendingItem(t, "primeiro post que ocupa o teto");
+    const pub = new ScriptedPublisher();
+    await appWith(t, pub).approve(first.id);
+    t.store.kvSet("buffer:hold-until", iso(t.clock.now().getTime() + 900_000));
+
+    const second = await pendingItem(t, "segundo post durante o hold com teto cheio");
+    const out = await appWith(t, pub).approve(second.id);
+    expect(pub.calls).toHaveLength(1); // só o primeiro publicou
+    expect(out[0]).toMatchObject({ kind: "manual" });
+    expect(out[0]!.error).toContain("sem vaga");
+    expect(t.store.publicationsOf(second.id)[0]).toMatchObject({ status: "manual" });
+  });
+
+  it("hold ativo usa o slot quando ele é depois do hold", async () => {
+    const t = setup({ profile: { destinations: [{ ...DEST("linkedin"), dailyCap: 4, window: { start: "13:00", end: "16:00" } }] } as never });
+    const item = await pendingItem(t, "post durante hold com janela mais tarde");
+    t.store.kvSet("buffer:hold-until", iso(t.clock.now().getTime() + 900_000));
+    const out = await appWith(t, new ScriptedPublisher()).approve(item.id);
+    expect(out[0]).toMatchObject({ kind: "queued", scheduledAt: "2026-11-14T16:00:00.000Z" });
+    expect(t.store.publicationsOf(item.id)[0]).toMatchObject({ scheduledAt: "2026-11-14T16:00:00.000Z" });
+  });
+
+  it("vários itens em hold esperam em horários diferentes e só o devido sai depois", async () => {
+    const t = setup({ profile: { destinations: [{ ...DEST("linkedin"), dailyCap: 4, minIntervalMinutes: 60 }] } as never });
+    const hold = iso(t.clock.now().getTime() + 900_000); // 12:15 locais
+    t.store.kvSet("buffer:hold-until", hold);
+    const pub = new ScriptedPublisher();
+    const app = appWith(t, pub);
+    const head = [];
+    for (let i = 0; i < 3; i++) head.push((await pendingItem(t, `post ${i} em espera escalonada`)).id);
+    for (const id of head) await app.approve(id);
+
+    const times = head.map((id) => t.store.publicationsOf(id)[0]!.scheduledAt);
+    expect(new Set(times).size).toBe(3);
+    expect(times[0]).toBe(hold);
+    expect(Date.parse(times[1]!)).toBeGreaterThan(Date.parse(times[0]!));
+    expect(Date.parse(times[2]!)).toBeGreaterThan(Date.parse(times[1]!));
+    expect(pub.calls).toHaveLength(0);
+
+    // Depois do hold, só o primeiro vence; os outros ficam para os seus horários.
+    t.clock.set(new Date(Date.parse(hold) + 60_000).toISOString());
+    const pub2 = new ScriptedPublisher();
+    expect(await appWith(t, pub2).releaseDue()).toBe("fila: 1 enviado(s), 0 com falha");
+    expect(pub2.calls).toHaveLength(1);
+    expect(t.store.publicationsOf(head[0]!)[0]).toMatchObject({ status: "scheduled" });
+    expect(t.store.publicationsOf(head[1]!)[0]).toMatchObject({ status: "queued" });
+    expect(t.store.publicationsOf(head[2]!)[0]).toMatchObject({ status: "queued" });
+  });
+
   it.each([
     ["5xx", new PublishError("Buffer respondeu HTTP 503")],
     ["timeout/rede", new PublishError("Buffer: falha de rede (fetch failed)")],
