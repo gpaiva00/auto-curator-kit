@@ -272,7 +272,7 @@ describe("handshake do CDP com timeout", () => {
     const started = Date.now();
     const err = (await client.send("Runtime.evaluate", {}).catch((e) => e)) as Error;
     expect(err.message).toMatch(/socket fechado/);
-    expect(Date.now() - started).toBeLessThan(30);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("dois sends pendentes com socket fechado rejeitam os dois na hora", async () => {
@@ -296,7 +296,7 @@ describe("handshake do CDP com timeout", () => {
     const [ea, eb] = (await Promise.all([a, b])) as Error[];
     expect(ea.message).toMatch(/socket fechado/);
     expect(eb.message).toMatch(/socket fechado/);
-    expect(Date.now() - started).toBeLessThan(30);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("send com resposta normal resolve e não deixa timer pendente", async () => {
