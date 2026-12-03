@@ -4,6 +4,7 @@ import { BOT_COMMANDS, menuCommands, resolveCommand, type CommandName } from "./
 import { approvalKeyboard, manualKeyboard, parseCallback, reasonsKeyboard } from "./keyboards.js";
 import { agendaText, approvalText, configText, finalText, helpText, outcomeText, pendingText, postLabel, queueText, statusText, platformName } from "./messages.js";
 import { S } from "./strings.js";
+import { safeTruncate } from "./safeText.js";
 
 export { BOT_COMMANDS };
 
@@ -358,7 +359,7 @@ export class TelegramBot implements Notifier {
     const label = postLabel(item);
     if (kind === "body" || kind === "head") {
       if (!item.draft) return void (await this.reply(chat, S.unknownId(id)));
-      const draft: Draft = kind === "body" ? { ...item.draft, body: text.slice(0, MAX_BODY) } : { ...item.draft, headline: text.slice(0, MAX_HEADLINE) };
+      const draft: Draft = kind === "body" ? { ...item.draft, body: safeTruncate(text, MAX_BODY) } : { ...item.draft, headline: safeTruncate(text, MAX_HEADLINE) };
       store.setDraft(id, draft);
       store.recordApproval(id, kind === "body" ? "edit_body" : "edit_headline");
       await this.reply(chat, kind === "body" ? S.bodyUpdated(label) : S.headlineUpdated(label));

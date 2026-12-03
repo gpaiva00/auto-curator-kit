@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
+import { safeTruncate, toWellFormedText } from "./safeText.js";
 
 export class TelegramError extends Error {
   constructor(message: string, readonly status?: number) {
@@ -33,8 +34,18 @@ export interface MediaFile {
 export const MAX_TEXT = 4096;
 export const MAX_CAPTION = 1024;
 
-/** Clips to `max` chars, ending in an ellipsis when something was cut. */
-export const clip = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
+/** Clips to `max` units, ending in an ellipsis when something was cut. Never splits a surrogate pair. */
+export const clip = (s: string, max: number): string => safeTruncate(s, max);
+
+/** Recursively replaces lone surrogates in JSON payload strings. */
+function wellFormedDeep<T>(value: T): T {
+  if (typeof value === "string") return toWellFormedText(value) as T;
+  if (Array.isArray(value)) return value.map((v) => wellFormedDeep(v)) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, wellFormedDeep(v)])) as T;
+  }
+  return value;
+}
 
 const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".webm"]);
 
@@ -55,7 +66,7 @@ export class TelegramApi {
     const res = await this.f(this.url(method), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(params),
+      body: JSON.stringify(wellFormedDeep(params)),
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
     return this.parse<T>(res, method);
@@ -117,22 +128,22 @@ export class TelegramApi {
   /** Album of 2-10 local files. Only the first caption is shown by Telegram. */
   async sendMediaGroup(chatId: string, files: MediaFile[], caption = "") {
     const form = new FormData();
-    form.set("chat_id", chatId);
+    form.set("chat_id", toWellFormedText(chatId));
     const media: Json[] = [];
     for (const [i, m] of files.entries()) {
       const name = `file${i}`;
-      form.set(name, new Blob([await readFile(m.localPath)]), basename(m.localPath));
+      form.set(name, new Blob([await readFile(m.localPath)]), toWellFormedText(basename(m.localPath)));
       const type = m.type === "video" ? "video" : m.type === "document" ? "document" : "photo";
       media.push({ type, media: `attach://${name}`, ...(i === 0 && caption ? { caption: clip(caption, MAX_CAPTION) } : {}) });
     }
-    form.set("media", JSON.stringify(media));
+    form.set("media", JSON.stringify(wellFormedDeep(media)));
     return this.form<{ message_id: number }[]>("sendMediaGroup", form);
   }
 
   private async upload<T>(method: string, fileField: string, path: string, fields: Record<string, string>): Promise<T> {
     const form = new FormData();
-    for (const [k, v] of Object.entries(fields)) form.set(k, v);
-    form.set(fileField, new Blob([await readFile(path)]), basename(path));
+    for (const [k, v] of Object.entries(fields)) form.set(k, toWellFormedText(v));
+    form.set(fileField, new Blob([await readFile(path)]), toWellFormedText(basename(path)));
     return this.form<T>(method, form);
   }
 

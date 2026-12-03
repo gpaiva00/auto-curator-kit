@@ -1,6 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { TelegramApi, TelegramError, clip } from "../src/index.js";
+import { TelegramApi, TelegramError, clip, toWellFormedText } from "../src/index.js";
 import { fakeFetch, tmpFile } from "./helpers.js";
+
+describe("TelegramApi: texto sempre well-formed", () => {
+  const bad = `ok ${"\uD835"}`;
+  const wf = (s: string) => toWellFormedText(s) === s;
+
+  it("sendMessage e answerCallbackQuery trocam surrogate solto", async () => {
+    const n = fakeFetch();
+    const api = new TelegramApi("T", n.f);
+    await api.sendMessage("1", bad);
+    expect(wf(n.of("sendMessage")[0]!.body.text)).toBe(true);
+    expect(n.of("sendMessage")[0]!.body.text).toContain("\uFFFD");
+    await api.answerCallbackQuery("cq", bad);
+    expect(wf(n.of("answerCallbackQuery")[0]!.body.text)).toBe(true);
+  });
+
+  it("caption de foto, documento e álbum JSON ficam well-formed", async () => {
+    const n = fakeFetch();
+    const api = new TelegramApi("T", n.f);
+    await api.sendPhoto("1", tmpFile("a.png"), bad);
+    expect(wf(n.of("sendPhoto")[0]!.form!.get("caption") as string)).toBe(true);
+    await api.sendMedia("1", { type: "document", localPath: tmpFile("c.pdf") }, bad);
+    expect(wf(n.of("sendDocument")[0]!.form!.get("caption") as string)).toBe(true);
+    await api.sendMediaGroup("1", [{ type: "image", localPath: tmpFile("a.png") }], bad);
+    const media = n.of("sendMediaGroup")[0]!.form!.get("media") as string;
+    expect(wf(media)).toBe(true);
+    expect(wf(JSON.parse(media)[0].caption)).toBe(true);
+  });
+});
 
 describe("TelegramApi", () => {
   it("clips text to 4096 and captions to 1024", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BOT_COMMANDS, KV_AWAIT, KV_MANUAL_IDS, KV_OFFSET, TelegramApi, TelegramBot, TelegramError } from "../src/index.js";
+import { BOT_COMMANDS, KV_AWAIT, KV_MANUAL_IDS, KV_OFFSET, TelegramApi, TelegramBot, TelegramError, toWellFormedText } from "../src/index.js";
 import { draft, dest, fakeFetch, item, publication, setup, tmpFile, ui as makeUi } from "./helpers.js";
 
 describe("access and polling", () => {
@@ -658,5 +658,47 @@ describe("🧩 carrossel no Telegram", () => {
     const captions = t.net.of("sendPhoto").map((c) => String(c.form!.get("caption")));
     expect(captions).toEqual(["p_ab12 · Título do post (1/3)", "p_ab12 · Título do post (2/3)", "p_ab12 · Título do post (3/3)"]);
     expect(captions.join(" ")).not.toContain("Slide");
+  });
+});
+
+describe("UTF-8: fila, pendentes e edição nunca emitem surrogate solto", () => {
+  const MATH_G = "\u{1D690}";
+  const bad = `${"a".repeat(58)}${MATH_G}bbb`; // o par cai no corte de 60
+  const wf = (s: string) => toWellFormedText(s) === s;
+
+  it("/fila responde com mensagem well-formed", async () => {
+    const t = setup();
+    t.store.add(item({ status: "scored", draft: null, title: bad }));
+    await t.text("/fila");
+    const last = t.sent().at(-1)!;
+    expect(last).toContain("Fila (1)");
+    expect(wf(last)).toBe(true);
+  });
+
+  it("/pendentes responde com mensagem well-formed", async () => {
+    const t = setup();
+    t.store.add(item({ status: "pending_approval", draft: draft({ headline: bad }) }));
+    await t.text("/pendentes");
+    const last = t.sent().at(-1)!;
+    expect(last).toContain("Aguardando aprovação (1)");
+    expect(wf(last)).toBe(true);
+  });
+
+  it("edição de headline e body no limite salva texto well-formed", async () => {
+    const t = setup();
+    t.store.add(item());
+    await t.press("eh|p_ab12");
+    await t.text(`${"a".repeat(198)}${MATH_G}zzz`);
+    const head = t.store.get("p_ab12")!.draft!.headline;
+    expect(wf(head)).toBe(true);
+    expect(Array.from(head)).toHaveLength(200);
+    expect(head.endsWith("…")).toBe(true);
+
+    await t.press("eb|p_ab12");
+    await t.text(`${"b".repeat(4998)}${MATH_G}zzz`);
+    const body = t.store.get("p_ab12")!.draft!.body;
+    expect(wf(body)).toBe(true);
+    expect(Array.from(body)).toHaveLength(5000);
+    expect(body.endsWith("…")).toBe(true);
   });
 });

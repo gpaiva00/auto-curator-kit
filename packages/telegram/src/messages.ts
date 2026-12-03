@@ -1,6 +1,7 @@
 import { charCount, composeText, destinationMaxChars, type ApprovalUiConfig, type DestinationOutcome, type Item, type PreparedMedia, type SettingView, type StatusSnapshot } from "@auto-curator/contracts";
 import { BOT_COMMANDS } from "./commands.js";
 import { S } from "./strings.js";
+import { safeTruncate } from "./safeText.js";
 
 // ------------------------------------------------------------------ layout helpers
 
@@ -10,10 +11,7 @@ export function block(...parts: (string | false | null | undefined)[]): string {
 }
 export const bullets = (items: string[]): string => items.map((i) => `• ${i}`).join("\n");
 
-export const trunc = (s: string, max: number): string => {
-  const t = s.replace(/\s+/g, " ").trim();
-  return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`;
-};
+export const trunc = (s: string, max: number): string => safeTruncate(s.replace(/\s+/g, " ").trim(), max);
 
 /** "09/11 às 13:15" in `timeZone`. */
 export function whenText(at: Date | string, timeZone: string): string {
