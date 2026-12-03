@@ -495,6 +495,12 @@ export class TelegramBot implements Notifier {
     const key = KV_MANUAL_IDS + item.id;
     const anteriores = JSON.parse(this.d.store.kvGet(key) ?? "[]") as number[];
     this.d.store.kvSet(key, JSON.stringify([...anteriores, ...ids]));
+    // Histórico para a retenção: failed desta plataforma teve o pacote manual enviado.
+    for (const pub of this.d.store.listPublications({ itemId: item.id, status: ["failed"] })) {
+      if (!platforms.includes(pub.platform)) continue;
+      const sentKey = `manual-sent:${pub.id}`;
+      if (!this.d.store.kvGet(sentKey)) this.d.store.kvSet(sentKey, new Date().toISOString());
+    }
   }
 }
 

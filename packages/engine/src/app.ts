@@ -521,7 +521,7 @@ export class App implements BotActions {
           this.store.updatePublication(p.id, { status: "failed", error: errMsg(e) });
           failed++;
           // Mesmo pacote manual do ✅: mídia + texto + "Publiquei" para o dono postar à mão.
-          await this.sendManualPackage(item, p.platform);
+          await this.sendManualPackage(item, p.platform, p.id);
         }
       }
       if (waitUntil) return `fila: em espera até ${this.hhmm(waitUntil)}`;
@@ -529,10 +529,12 @@ export class App implements BotActions {
     });
   }
 
-  private async sendManualPackage(item: Item, platform: string): Promise<void> {
+  private async sendManualPackage(item: Item, platform: string, publicationId: string): Promise<void> {
     if (!this.d.notifier?.sendManual) return;
     try {
       await this.d.notifier.sendManual(item, [platform]);
+      // Histórico de que o pacote saiu: a retenção conta as 24h a partir daqui.
+      this.store.kvSet(`manual-sent:${publicationId}`, this.clock.now().toISOString());
     } catch (e) {
       this.log.warn(`pacote manual falhou (${platform}): ${errMsg(e)}`);
     }

@@ -15,6 +15,8 @@ export interface RetentionInput {
   unknownSince?: string;
   /** unknownSince já avisado (mesma string = não avisa de novo). */
   unknownNotifiedAt?: string;
+  /** publicationId -> ISO em que o pacote manual saiu no Telegram. */
+  manualSent?: Record<string, string>;
 }
 
 export interface RetentionPlan {
@@ -99,11 +101,21 @@ export function planRetention(input: RetentionInput): RetentionPlan {
     return { action: "delete", deleteLocal: local, deleteHost: hostAll, reason: `Buffer: ${state} + 24h` };
   }
 
-  // Aprovado sem Buffer (destino manual): 24h depois do último uso, se nada está pendente.
-  const pending = publications.some((p) => p.status === "queued" || p.status === "failed");
-  if (pending) return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação queued/failed pendente" };
+  // Aprovado sem Buffer (destino manual): 24h depois do último uso.
+  // queued segura enquanto está na fila; failed só segura sem o pacote manual enviado.
+  if (publications.some((p) => p.status === "queued")) {
+    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação queued na fila" };
+  }
+  const failed = publications.filter((p) => p.status === "failed");
+  if (failed.some((p) => !input.manualSent?.[p.id])) {
+    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação failed sem pacote manual" };
+  }
+  const sentAt = failed.map((p) => input.manualSent?.[p.id] ?? "").filter(Boolean);
 
-  const lastUse = newest([item.updatedAt, ...publications.map((p) => p.createdAt), ...uploads.map((u) => u.createdAt)]) || now.getTime();
+  // Com pacote manual enviado, o último uso é o instante do envio (as 24h começam ali).
+  const lastUse = sentAt.length
+    ? newest(sentAt)
+    : newest([item.updatedAt, ...publications.map((p) => p.createdAt), ...uploads.map((u) => u.createdAt)]) || now.getTime();
   const deleteAt = new Date(lastUse + DAY);
   if (now.getTime() < deleteAt.getTime()) {
     return { action: "wait", deleteLocal: [], ...keepHost, deleteAt: deleteAt.toISOString(), reason: "aprovado sem Buffer; 24h depois do último uso" };

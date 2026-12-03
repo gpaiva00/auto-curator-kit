@@ -71,6 +71,35 @@ describe("retenção: plano", () => {
     }
   });
 
+  it("failed com pacote manual conta as 24h a partir do envio", () => {
+    const failedPub = pub({ id: "pf", status: "failed" });
+    const del = planRetention({
+      item: item(),
+      publications: [failedPub],
+      uploads: [upload({ createdAt: "2026-11-10T10:00:00.000Z" })],
+      config,
+      now,
+      manualSent: { pf: "2026-11-13T10:00:00.000Z" }, // 29h antes
+    });
+    expect(del.action).toBe("delete");
+    expect(del.deleteLocal).toEqual(["/midia/i1/a.png"]);
+    expect(del.deleteHost).toEqual([{ host: "r2", url: "https://cdn.test/a.png" }]);
+
+    const wait = planRetention({ item: item(), publications: [failedPub], uploads: [], config, now, manualSent: { pf: "2026-11-14T13:00:00.000Z" } });
+    expect(wait.action).toBe("wait");
+    expect(wait.deleteAt).toBe("2026-11-15T13:00:00.000Z");
+  });
+
+  it("failed sem pacote manual continua guardado; queued com pacote também", () => {
+    const noPackage = planRetention({ item: item(), publications: [pub({ id: "pf", status: "failed" })], uploads: [], config, now });
+    expect(noPackage.action).toBe("keep");
+    expect(noPackage.reason).toContain("sem pacote manual");
+
+    const queued = planRetention({ item: item(), publications: [pub({ id: "pq", status: "queued" })], uploads: [], config, now, manualSent: { pq: "2026-11-13T10:00:00.000Z" } });
+    expect(queued.action).toBe("keep");
+    expect(queued.reason).toContain("queued");
+  });
+
   it("Buffer pending mantém; saída só apaga 24h depois", () => {
     const bufferPub = [pub({ publisher: "buffer", status: "scheduled", externalId: "e1" })];
     const pending = planRetention({ item: item(), publications: bufferPub, uploads: [], buffer: { state: "pending", checkedAt: now.toISOString() }, config, now });
@@ -222,6 +251,8 @@ describe("releaseDue: falha manda o pacote manual", () => {
     t.buffer.failWith = new Error("Buffer fora do ar");
     expect(await t.app.releaseDue()).toBe("fila: 0 enviado(s), 1 com falha");
     expect(t.notifier.manuals).toEqual([{ itemId: a.id, platforms: ["linkedin"] }]);
+    const failedPub = t.store.publicationsOf(a.id)[0]!;
+    expect(t.store.kvGet(`manual-sent:${failedPub.id}`)).toBe("2026-11-14T15:00:00.000Z");
   });
 });
 
