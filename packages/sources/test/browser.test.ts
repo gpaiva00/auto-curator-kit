@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CdpPageReader, RateLimiter, ensurePageTarget, resolveCdpUrl, type TabPage } from "../src/browser/cdp.js";
+import { CdpPageReader, RateLimiter, ensurePageTarget, openCdpClient, resolveCdpUrl, type TabPage } from "../src/browser/cdp.js";
 
 describe("resolveCdpUrl", () => {
   it("defaults to 127.0.0.1:9222 and refuses non-loopback hosts", () => {
@@ -190,6 +190,53 @@ describe("recuperação quando o Chrome fica sem aba", () => {
       fetch: listFetch([]),
       ensurePage: async () => { throw new Error("createTarget failed"); },
       connect: async () => ({ newTab: async () => { throw new Error("Browser context management is not supported"); }, close: async () => {} }),
+    });
+    const err = (await r.read({ url: "https://x.com", script: "1" }).catch((e) => e)) as { kind?: string; message: string };
+    expect(err).toMatchObject({ kind: "NOT_AVAILABLE" });
+    expect(err.message).toMatch(/chrome-reader\.sh/);
+  });
+});
+
+describe("handshake do CDP com timeout", () => {
+  it("ws que nunca abre rejeita no prazo e fecha o socket", async () => {
+    const state = { closed: 0 };
+    const Fake = class {
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      close() { state.closed++; }
+      send() {}
+    } as unknown as typeof WebSocket;
+    const started = Date.now();
+    const err = (await openCdpClient("ws://fake", { timeoutMs: 50, WebSocketImpl: Fake }).catch((e) => e)) as Error;
+    expect(err.message).toMatch(/não abriu em 50ms/);
+    expect(state.closed).toBe(1);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(40);
+  });
+
+  it("ws que abre normal resolve e continua funcionando", async () => {
+    const Fake = class {
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      constructor() { setTimeout(() => this.onopen?.(), 0); }
+      close() {}
+      send() {}
+    } as unknown as typeof WebSocket;
+    const client = await openCdpClient("ws://fake", { timeoutMs: 500, WebSocketImpl: Fake });
+    client.close();
+    expect(client).toHaveProperty("send");
+  });
+
+  it("timeout no handshake vira NOT_AVAILABLE na leitura", async () => {
+    const r = new CdpPageReader({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: (async (url: string | URL | Request) => {
+        const u = String(url);
+        return u.endsWith("/json/list") ? new Response("[]", { status: 200 }) : new Response(JSON.stringify({ webSocketDebuggerUrl: "ws://fake" }), { status: 200 });
+      }) as typeof fetch,
+      ensurePage: async () => { throw new Error("DevTools websocket não abriu em 2500ms"); },
+      connect: async () => ({ newTab: async () => { throw new Error("unreachable"); }, close: async () => {} }),
     });
     const err = (await r.read({ url: "https://x.com", script: "1" }).catch((e) => e)) as { kind?: string; message: string };
     expect(err).toMatchObject({ kind: "NOT_AVAILABLE" });

@@ -15,11 +15,30 @@ export interface CdpClient {
   close(): void;
 }
 
-function defaultCdpClient(url: string): Promise<CdpClient> {
+/** Opens the browser DevTools websocket with a handshake timeout, so a hung Chrome cannot block the reader forever. */
+export function openCdpClient(url: string, opts: { timeoutMs?: number; WebSocketImpl?: typeof WebSocket } = {}): Promise<CdpClient> {
+  const WS = opts.WebSocketImpl ?? WebSocket;
+  const timeoutMs = opts.timeoutMs ?? 2500;
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WS(url);
     const pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
     let seq = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ws.close(); } catch {}
+      reject(new Error(`DevTools websocket não abriu em ${timeoutMs}ms`));
+    }, timeoutMs);
+    const unref = (timer as { unref?: () => void }).unref;
+    if (unref) unref.call(timer);
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch {}
+      reject(new Error(message));
+    };
     ws.onmessage = (ev) => {
       const m = JSON.parse(String(ev.data)) as { id?: number; result?: unknown; error?: { message: string } };
       const p = m.id !== undefined ? pending.get(m.id) : undefined;
@@ -28,16 +47,25 @@ function defaultCdpClient(url: string): Promise<CdpClient> {
       if (m.error) p.fail(new Error(m.error.message));
       else p.ok(m.result);
     };
-    ws.onopen = () => resolve({
-      send: (method, params = {}) => new Promise((ok, fail) => {
-        const id = ++seq;
-        pending.set(id, { ok, fail });
-        ws.send(JSON.stringify({ id, method, params }));
-      }),
-      close: () => ws.close(),
-    });
-    ws.onerror = () => reject(new Error("DevTools websocket failed"));
+    ws.onopen = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        send: (method, params = {}) => new Promise((ok, failSend) => {
+          const id = ++seq;
+          pending.set(id, { ok, fail: failSend });
+          ws.send(JSON.stringify({ id, method, params }));
+        }),
+        close: () => ws.close(),
+      });
+    };
+    ws.onerror = () => fail("DevTools websocket failed");
   });
+}
+
+function defaultCdpClient(url: string): Promise<CdpClient> {
+  return openCdpClient(url);
 }
 
 export interface EnsurePageOptions {
