@@ -7,6 +7,8 @@ export { BrowserError, isStopError } from "./errors.js";
 export { RateLimiter } from "./limiter.js";
 
 export const DEFAULT_CDP_URL = "http://127.0.0.1:9222";
+/** Um comando CDP sem resposta não pode travar a leitura para sempre. */
+export const CDP_SEND_TIMEOUT_MS = 10_000;
 const BROWSER_HINT = "O Chrome dedicado não está aberto. Rode scripts/chrome-reader.sh e entre com a conta secundária.";
 
 /** Minimal DevTools client used to create a tab when Chrome answers but has no page target. */
@@ -16,9 +18,10 @@ export interface CdpClient {
 }
 
 /** Opens the browser DevTools websocket with a handshake timeout, so a hung Chrome cannot block the reader forever. */
-export function openCdpClient(url: string, opts: { timeoutMs?: number; WebSocketImpl?: typeof WebSocket } = {}): Promise<CdpClient> {
+export function openCdpClient(url: string, opts: { timeoutMs?: number; sendTimeoutMs?: number; WebSocketImpl?: typeof WebSocket } = {}): Promise<CdpClient> {
   const WS = opts.WebSocketImpl ?? WebSocket;
   const timeoutMs = opts.timeoutMs ?? 2500;
+  const sendTimeoutMs = opts.sendTimeoutMs ?? CDP_SEND_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     const ws = new WS(url);
     const pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
@@ -54,8 +57,30 @@ export function openCdpClient(url: string, opts: { timeoutMs?: number; WebSocket
       resolve({
         send: (method, params = {}) => new Promise((ok, failSend) => {
           const id = ++seq;
-          pending.set(id, { ok, fail: failSend });
-          ws.send(JSON.stringify({ id, method, params }));
+          let done = false;
+          const timer = setTimeout(() => {
+            if (done) return;
+            done = true;
+            pending.delete(id);
+            try { ws.close(); } catch {}
+            failSend(new Error(`DevTools não respondeu a ${method} em ${sendTimeoutMs}ms`));
+          }, sendTimeoutMs);
+          const unrefSend = (timer as { unref?: () => void }).unref;
+          if (unrefSend) unrefSend.call(timer);
+          pending.set(id, {
+            ok: (v) => { if (done) return; done = true; clearTimeout(timer); ok(v); },
+            fail: (e) => { if (done) return; done = true; clearTimeout(timer); failSend(e); },
+          });
+          try {
+            ws.send(JSON.stringify({ id, method, params }));
+          } catch (e) {
+            pending.delete(id);
+            if (!done) {
+              done = true;
+              clearTimeout(timer);
+              failSend(e instanceof Error ? e : new Error(String(e)));
+            }
+          }
         }),
         close: () => ws.close(),
       });
@@ -87,12 +112,8 @@ export async function ensurePageTarget(o: EnsurePageOptions): Promise<void> {
   const version = (await (await f(new URL("/json/version", o.cdpUrl), { signal: AbortSignal.timeout(2500) })).json()) as { webSocketDebuggerUrl: string };
   const cdp = await (o.connectCdp ?? defaultCdpClient)(version.webSocketDebuggerUrl);
   try {
-    try {
-      await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "minimized", background: true });
-    } catch {
-      // Parâmetro recusado por outra versão do Chrome: tenta o mínimo documentado.
-      await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, background: true });
-    }
+    // Sem fallback: toda alternativa sem windowState pode abrir janela visível, e o Chrome do bot nunca aparece nem vem para a frente.
+    await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "minimized", background: true });
   } finally {
     cdp.close();
   }

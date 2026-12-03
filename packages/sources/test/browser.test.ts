@@ -122,34 +122,42 @@ describe("recuperação quando o Chrome fica sem aba", () => {
     expect(calls[0]!.params).not.toHaveProperty("focus");
   });
 
-  it("createTarget com parâmetro recusado: tenta o mínimo uma vez", async () => {
+  it("createTarget com parâmetro recusado: não tenta de novo e propaga a falha", async () => {
     const calls: { method: string; params: any }[] = [];
-    await ensurePageTarget({
+    const closes: number[] = [];
+    const err = await ensurePageTarget({
       cdpUrl: "http://127.0.0.1:9222",
       fetch: listFetch([]),
       connectCdp: async () => ({
         send: async (method, params) => {
           calls.push({ method, params });
-          if (calls.length === 1) throw new Error("Invalid parameters");
-          return {};
+          throw new Error("Invalid parameters");
         },
-        close: () => {},
+        close: () => closes.push(1),
       }),
-    });
-    expect(calls).toHaveLength(2);
-    expect(calls[0]!.params).toMatchObject({ windowState: "minimized" });
-    expect(calls[1]!.params).toEqual({ url: "about:blank", newWindow: true, background: true });
-  });
-
-  it("se as duas criações falharem, propaga o erro", async () => {
-    const closes: number[] = [];
-    const err = await ensurePageTarget({
-      cdpUrl: "http://127.0.0.1:9222",
-      fetch: listFetch([]),
-      connectCdp: async () => ({ send: async () => { throw new Error("Invalid parameters"); }, close: () => closes.push(1) }),
     }).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
-    expect(closes).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.params).toMatchObject({ url: "about:blank", newWindow: true, windowState: "minimized", background: true });
+    expect(closes).toEqual([1]);
+  });
+
+  it("parâmetro recusado vira NOT_AVAILABLE na leitura, sem segunda tentativa", async () => {
+    const calls: { method: string; params: any }[] = [];
+    const r = new CdpPageReader({
+      cdpUrl: "http://127.0.0.1:9222",
+      fetch: listFetch([]),
+      ensurePage: () => ensurePageTarget({
+        cdpUrl: "http://127.0.0.1:9222",
+        fetch: listFetch([]),
+        connectCdp: async () => ({ send: async (method, params) => { calls.push({ method, params }); throw new Error("Invalid parameters"); }, close: () => {} }),
+      }),
+      connect: async () => ({ newTab: async () => { throw new Error("unreachable"); }, close: async () => {} }),
+    });
+    const err = (await r.read({ url: "https://x.com", script: "1" }).catch((e) => e)) as { kind?: string; message: string };
+    expect(calls).toHaveLength(1);
+    expect(err).toMatchObject({ kind: "NOT_AVAILABLE" });
+    expect(err.message).toMatch(/chrome-reader\.sh/);
   });
 
   it("com page existente: não cria nada", async () => {
@@ -226,6 +234,41 @@ describe("handshake do CDP com timeout", () => {
     const client = await openCdpClient("ws://fake", { timeoutMs: 500, WebSocketImpl: Fake });
     client.close();
     expect(client).toHaveProperty("send");
+  });
+
+  it("send sem resposta rejeita no prazo e fecha o socket", async () => {
+    const state = { closed: 0 };
+    const Fake = class {
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      constructor() { setTimeout(() => this.onopen?.(), 0); }
+      close() { state.closed++; }
+      send() {}
+    } as unknown as typeof WebSocket;
+    const client = await openCdpClient("ws://fake", { timeoutMs: 500, sendTimeoutMs: 50, WebSocketImpl: Fake });
+    const started = Date.now();
+    const err = (await client.send("Runtime.evaluate", {}).catch((e) => e)) as Error;
+    expect(err.message).toMatch(/Runtime\.evaluate em 50ms/);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(40);
+    expect(state.closed).toBeGreaterThanOrEqual(1);
+  });
+
+  it("send com resposta normal resolve e não deixa timer pendente", async () => {
+    const Fake = class {
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      constructor() { setTimeout(() => this.onopen?.(), 0); }
+      close() {}
+      send(data: string) {
+        const m = JSON.parse(data) as { id: number };
+        setTimeout(() => this.onmessage?.({ data: JSON.stringify({ id: m.id, result: { ok: 1 } }) }), 0);
+      }
+    } as unknown as typeof WebSocket;
+    const client = await openCdpClient("ws://fake", { timeoutMs: 500, sendTimeoutMs: 500, WebSocketImpl: Fake });
+    expect(await client.send("Runtime.evaluate", {})).toEqual({ ok: 1 });
+    client.close();
   });
 
   it("timeout no handshake vira NOT_AVAILABLE na leitura", async () => {
