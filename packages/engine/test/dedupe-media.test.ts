@@ -37,6 +37,33 @@ describe("dedupePreparedMedia", () => {
     expect(out.map((m) => m.platform)).toEqual(["threads", "linkedin"]);
   });
 
+  it("generic + threads with the same bytes keeps only the generic", async () => {
+    const root = dir();
+    const a = file(root, "a.png", PNG), b = file(root, "b.png", PNG);
+    const out = await dedupePreparedMedia([media(a), media(b, { platform: "threads" })], log());
+    expect(out).toHaveLength(1);
+    expect(out[0]!.platform).toBeUndefined();
+    expect(out[0]!.localPath).toBe(a);
+  });
+
+  it("threads first and generic later: the generic wins at the first index of the group", async () => {
+    const root = dir();
+    const a = file(root, "a.png", PNG), b = file(root, "b.png", PNG);
+    const before = media(b, { platform: "threads" });
+    const out = await dedupePreparedMedia([media(a, { platform: "threads" }), media(b)], log());
+    expect(out).toHaveLength(1);
+    expect(out[0]!.platform).toBeUndefined();
+    expect(out[0]!.localPath).toBe(b);
+    expect(out[0]).not.toBe(before);
+  });
+
+  it("same bytes as image and document stay separate", async () => {
+    const root = dir();
+    const a = file(root, "a.png", PNG), b = file(root, "b.png", PNG);
+    const out = await dedupePreparedMedia([media(a), { ...media(b), type: "document" as const, platform: "linkedin" }], log());
+    expect(out.map((m) => m.type)).toEqual(["image", "document"]);
+  });
+
   it("deduplicates video by bytes too", async () => {
     const root = dir();
     const a = file(root, "a.mp4", "clip-bytes"), b = file(root, "b.mp4", "clip-bytes");

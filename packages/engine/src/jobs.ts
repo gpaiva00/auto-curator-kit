@@ -437,28 +437,40 @@ function sha256File(path: string): Promise<string> {
 }
 
 /**
- * Removes repeated files by sha256 of the bytes, keeping the first and the original order.
- * The key is hash + platform, so equal bytes for different destinations stay; no platform means the same hash dedupes.
- * An unreadable file is kept (and logged), so a bad path never drops media or breaks the prepare step.
+ * Removes repeated files by sha256 of the bytes and type, keeping the original order.
+ * Same bytes in image and document do not collapse. Within a group, a generic entry (no platform) covers every
+ * destination, so it wins and the platform variants are dropped; without a generic entry, one per platform stays.
+ * The representative sits at the first index of its group. Unreadable files are kept and logged.
  */
 export async function dedupePreparedMedia(media: PreparedMedia[], logger: Pick<Logger, "warn">): Promise<PreparedMedia[]> {
-  const seen = new Set<string>();
-  const out: PreparedMedia[] = [];
-  for (const m of media) {
+  const kept: { index: number; m: PreparedMedia }[] = [];
+  const groups = new Map<string, { first: number; items: { index: number; m: PreparedMedia }[] }>();
+  for (const [index, m] of media.entries()) {
     let hash: string;
     try {
       hash = await sha256File(m.localPath);
     } catch (e) {
       logger.warn(`dedupe de mídia: não consegui ler ${m.localPath}; mantendo o item (${errMsg(e)})`);
-      out.push(m);
+      kept.push({ index, m });
       continue;
     }
-    const key = `${hash}\u0000${m.platform ?? ""}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(m);
+    const key = `${hash}\u0000${m.type}`;
+    const group = groups.get(key);
+    if (group) group.items.push({ index, m });
+    else groups.set(key, { first: index, items: [{ index, m }] });
   }
-  return out;
+  for (const group of groups.values()) {
+    const generic = group.items.find((it) => it.m.platform == null);
+    if (generic) {
+      kept.push({ index: group.first, m: generic.m });
+      continue;
+    }
+    const byPlatform = new Map<string, { index: number; m: PreparedMedia }>();
+    for (const it of group.items) if (it.m.platform != null && !byPlatform.has(it.m.platform)) byPlatform.set(it.m.platform, it);
+    for (const it of byPlatform.values()) kept.push(it);
+  }
+  kept.sort((a, b) => a.index - b.index);
+  return kept.map((it) => it.m);
 }
 
 export interface PrepareResult {
