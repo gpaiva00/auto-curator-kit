@@ -27,6 +27,15 @@ export function openCdpClient(url: string, opts: { timeoutMs?: number; sendTimeo
     const pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
     let seq = 0;
     let settled = false;
+    let closed = false;
+    /** Fecha a porta na hora para todos os comandos pendentes, sem cada um esperar o timeout inteiro. */
+    const rejectPending = (message: string) => {
+      closed = true;
+      for (const [id, p] of [...pending]) {
+        pending.delete(id);
+        p.fail(new Error(message));
+      }
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -56,12 +65,17 @@ export function openCdpClient(url: string, opts: { timeoutMs?: number; sendTimeo
       clearTimeout(timer);
       resolve({
         send: (method, params = {}) => new Promise((ok, failSend) => {
+          if (closed || ws.readyState !== 1) {
+            failSend(new Error("DevTools socket fechado"));
+            return;
+          }
           const id = ++seq;
           let done = false;
           const timer = setTimeout(() => {
             if (done) return;
             done = true;
             pending.delete(id);
+            rejectPending("DevTools socket fechado");
             try { ws.close(); } catch {}
             failSend(new Error(`DevTools não respondeu a ${method} em ${sendTimeoutMs}ms`));
           }, sendTimeoutMs);
@@ -85,7 +99,12 @@ export function openCdpClient(url: string, opts: { timeoutMs?: number; sendTimeo
         close: () => ws.close(),
       });
     };
-    ws.onerror = () => fail("DevTools websocket failed");
+    ws.onerror = () => {
+      const wasSettled = settled;
+      fail("DevTools websocket failed");
+      if (wasSettled) rejectPending("DevTools socket fechado");
+    };
+    ws.onclose = () => rejectPending("DevTools socket fechado");
   });
 }
 

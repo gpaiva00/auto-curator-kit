@@ -239,11 +239,13 @@ describe("handshake do CDP com timeout", () => {
   it("send sem resposta rejeita no prazo e fecha o socket", async () => {
     const state = { closed: 0 };
     const Fake = class {
+      readyState = 1;
       onopen: (() => void) | null = null;
       onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
       onmessage: ((ev: { data: string }) => void) | null = null;
       constructor() { setTimeout(() => this.onopen?.(), 0); }
-      close() { state.closed++; }
+      close() { state.closed++; this.readyState = 3; }
       send() {}
     } as unknown as typeof WebSocket;
     const client = await openCdpClient("ws://fake", { timeoutMs: 500, sendTimeoutMs: 50, WebSocketImpl: Fake });
@@ -254,10 +256,55 @@ describe("handshake do CDP com timeout", () => {
     expect(state.closed).toBeGreaterThanOrEqual(1);
   });
 
-  it("send com resposta normal resolve e não deixa timer pendente", async () => {
+  it("send após timeout rejeita na hora, sem esperar outro timeout", async () => {
     const Fake = class {
+      readyState = 1;
       onopen: (() => void) | null = null;
       onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      constructor() { setTimeout(() => this.onopen?.(), 0); }
+      close() { this.readyState = 3; }
+      send() {}
+    } as unknown as typeof WebSocket;
+    const client = await openCdpClient("ws://fake", { timeoutMs: 500, sendTimeoutMs: 50, WebSocketImpl: Fake });
+    await client.send("Runtime.evaluate", {}).catch(() => {});
+    const started = Date.now();
+    const err = (await client.send("Runtime.evaluate", {}).catch((e) => e)) as Error;
+    expect(err.message).toMatch(/socket fechado/);
+    expect(Date.now() - started).toBeLessThan(30);
+  });
+
+  it("dois sends pendentes com socket fechado rejeitam os dois na hora", async () => {
+    let instance: any;
+    const Fake = class {
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      constructor() { instance = this; setTimeout(() => this.onopen?.(), 0); }
+      close() { this.readyState = 3; }
+      send() {}
+    } as unknown as typeof WebSocket;
+    const client = await openCdpClient("ws://fake", { timeoutMs: 500, sendTimeoutMs: 5000, WebSocketImpl: Fake });
+    const started = Date.now();
+    const a = client.send("Page.enable", {}).catch((e) => e);
+    const b = client.send("Page.getFrameTree", {}).catch((e) => e);
+    instance.readyState = 3;
+    instance.onclose?.();
+    const [ea, eb] = (await Promise.all([a, b])) as Error[];
+    expect(ea.message).toMatch(/socket fechado/);
+    expect(eb.message).toMatch(/socket fechado/);
+    expect(Date.now() - started).toBeLessThan(30);
+  });
+
+  it("send com resposta normal resolve e não deixa timer pendente", async () => {
+    const Fake = class {
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
       onmessage: ((ev: { data: string }) => void) | null = null;
       constructor() { setTimeout(() => this.onopen?.(), 0); }
       close() {}
