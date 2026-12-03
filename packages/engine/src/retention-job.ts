@@ -1,4 +1,4 @@
-import { unlinkSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import type { MediaHost, Notifier, Publication, Publisher } from "@auto-curator/contracts";
 import type { RetentionConfig } from "@auto-curator/contracts";
 import { applyRetention, planRetention, pollBufferStatuses, type BufferState, type RetentionPlan } from "./retention.js";
@@ -249,7 +249,16 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     return { ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending, summary };
   }
 
-  const removeLocal = d.removeLocal ?? ((p: string) => unlinkSync(p));
+  const removeLocal =
+    d.removeLocal ??
+    ((p: string) => {
+      // Já sumiu em um ciclo anterior: não é erro, só registra uma vez por arquivo planejado.
+      if (!existsSync(p)) {
+        d.logger.info("retenção: arquivo local já ausente; nada a apagar");
+        return;
+      }
+      unlinkSync(p);
+    });
   for (const { plan } of plans) {
     const r = await applyRetention(plan, { hosts: d.hosts ?? {}, removeLocal });
     base.localDeleted += r.localDeleted;

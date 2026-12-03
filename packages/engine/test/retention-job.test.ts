@@ -133,6 +133,15 @@ describe("job da retenção", () => {
     expect(r.delete).toBe(0);
   });
 
+  it("arquivo local já ausente loga em tom informativo, sem erro", async () => {
+    const store = storeWithRejected("/midia/i9/sumiu.png");
+    const logger = { info: vi.fn(), warn: vi.fn(), debug() {}, error() {} };
+    const r = await runRetentionJob({ store, config: { ...config, dryRun: false }, now, logger, clock: fixedClock() });
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info.mock.calls.some(([m]) => String(m).includes("arquivo local já ausente"))).toBe(true);
+    expect(r.mode).toBe("apply");
+  });
+
   it("status pending no Buffer mantém a mídia", async () => {
     const store = new Store({ path: ":memory:", clock: fixedClock() });
     store.insertRaw(
