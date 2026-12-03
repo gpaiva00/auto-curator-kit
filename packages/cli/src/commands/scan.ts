@@ -11,6 +11,8 @@ export function explainPrefilter(raw: RawItem, bundle: Pick<ProfileBundle, "prof
   const parsed = RawItemSchema.safeParse(raw);
   if (!parsed.success) return `item inválido (${parsed.error.issues[0]?.message})`;
   const r = parsed.data;
+  // O prefiltro da fonte já decidiu: o scan mostra o mesmo motivo do ingest.
+  if (r.skipReason) return `descartado pela fonte (${r.skipReason})`;
   if (store.hasHash(sha256(r.dedupeKey))) return "repetido (já está no banco)";
   if (r.origin === "manual") return undefined;
   const p = bundle.profile;
@@ -21,7 +23,11 @@ export function explainPrefilter(raw: RawItem, bundle: Pick<ProfileBundle, "prof
   return undefined;
 }
 
-const clip = (s: string, n: number) => (s.replace(/\s+/g, " ").trim().length <= n ? s.replace(/\s+/g, " ").trim() : `${s.replace(/\s+/g, " ").trim().slice(0, n - 1)}…`);
+const clip = (s: string, n: number) => {
+  const t = s.replace(/\s+/g, " ").trim();
+  const chars = Array.from(t); // por code point: não parte par surrogate
+  return chars.length <= n ? t : `${chars.slice(0, n - 1).join("")}…`;
+};
 
 /** Runs every source once, without LLM. Prints what would be ingested and why the rest is filtered; unless --dry, ingests it. */
 export async function scanCommand(ctx: CmdCtx): Promise<number> {
