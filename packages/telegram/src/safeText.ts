@@ -16,10 +16,10 @@ function units(text: string): string[] {
 
 /**
  * Cuts to at most `max` UTF-16 units, always on a grapheme boundary (or code point without Segmenter),
- * ending in "…" only when it cut. The result is well-formed, has no trailing whitespace and .length <= max.
+ * ending in "…" only when it cut. The result is well-formed and .length <= max; trimEnd only runs on a cut.
  */
 export function safeTruncate(text: string, max: number): string {
-  const clean = toWellFormedText(text).trimEnd();
+  const clean = toWellFormedText(text);
   if (clean.length <= max) return clean;
   if (max <= 0) return "";
   const budget = max - 1; // the ellipsis takes one UTF-16 unit

@@ -49,10 +49,11 @@ describe("safeTruncate", () => {
     expect(toWellFormedText("\uD835")).toBe("\uFFFD");
   });
 
-  it("trims trailing space and only adds the ellipsis when it cut", () => {
+  it("only trims trailing space when it cuts; short text is returned identically", () => {
     expect(safeTruncate("abc", 10)).toBe("abc");
-    expect(safeTruncate("abc      ", 10)).toBe("abc");
+    expect(safeTruncate("abc   \n  ", 10)).toBe("abc   \n  ");
     expect(safeTruncate("abcde", 4)).toBe("abc…");
+    expect(safeTruncate("abc   ", 4)).toBe("abc…");
   });
 
   it("trunc (messages) keeps the cut well-formed with the character at the limit", () => {
