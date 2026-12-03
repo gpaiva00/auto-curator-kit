@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PublishError } from "@auto-curator/contracts";
 import { describe, expect, it } from "vitest";
-import { BufferPublisher } from "../src/buffer.js";
+import { BufferPublisher, normalizeBufferStatus } from "../src/buffer.js";
 import { bufferRoute, clip, dest, documentMedia, fakeFetch, imageHost, json, photo, req } from "./fake-fetch.js";
 
 const twoChannels = { o1: [{ id: "tw1", service: "twitter" }, { id: "li1", service: "linkedin" }] };
@@ -419,5 +419,45 @@ describe("BufferPublisher: fila cheia (LimitReachedError)", () => {
     expect(assets).toHaveLength(2);
     expect(assets[1]).toEqual(assets[0]);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("BufferPublisher: status e uploads para a retenção", () => {
+  it("normaliza os status do Buffer", () => {
+    expect(normalizeBufferStatus("sent")).toBe("published");
+    expect(normalizeBufferStatus("PUBLISHED")).toBe("published");
+    expect(normalizeBufferStatus("error")).toBe("error");
+    expect(normalizeBufferStatus("failed")).toBe("error");
+    expect(normalizeBufferStatus("deleted")).toBe("deleted");
+    expect(normalizeBufferStatus("not_found")).toBe("deleted");
+    expect(normalizeBufferStatus("scheduled")).toBe("pending");
+    expect(normalizeBufferStatus("qualquer_coisa")).toBe("pending");
+  });
+
+  it("consulta o post por id e devolve o status normalizado", async () => {
+    const calls: any[] = [];
+    const f = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      calls.push(body);
+      return json({ data: { post: { id: body.variables.id, status: "sent" } } });
+    }) as unknown as typeof fetch;
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: f });
+    expect(await pub.status!("ext_1")).toEqual({ status: "published" });
+    expect(calls[0].variables).toEqual({ id: "ext_1" });
+    expect(String(calls[0].query)).toContain("post(input");
+  });
+
+  it("post inexistente devolve undefined", async () => {
+    const f = (async () => json({ data: {} })) as unknown as typeof fetch;
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: f });
+    expect(await pub.status!("nao_existe")).toBeUndefined();
+  });
+
+  it("grava cada upload no hook com item, caminho, url e host", async () => {
+    const uploaded: { itemId: string; localPath: string; url: string; host: string }[] = [];
+    const { fetch } = fakeFetch(bufferRoute({}));
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch, mediaHost: imageHost(), recordUpload: (u) => void uploaded.push(u) });
+    await pub.publish(req({ destination: dest({ platform: "linkedin" }), media: [photo()] }));
+    expect(uploaded).toEqual([{ itemId: "i1", localPath: "/tmp/a.jpg", url: "https://cdn.test/a.jpg", host: "fake", createdAt: expect.any(String) }]);
   });
 });

@@ -415,7 +415,7 @@ export class TelegramBot implements Notifier {
         const fresh = store.get(id) ?? item;
         if (outcomes.some((o) => o.kind === "failed")) await this.reply(chat, outcomeText(fresh, outcomes, this.d.ui.timezone));
         const manual = outcomes.filter((o) => o.kind === "manual" || o.kind === "failed").map((o) => o.platform);
-        if (manual.length) await this.sendManual(chat, fresh, manual);
+        if (manual.length) await this.sendManualTo(chat, fresh, manual);
         return;
       }
       case "r":
@@ -478,8 +478,13 @@ export class TelegramBot implements Notifier {
     }
   }
 
+  /** Notifier: manda o pacote manual para todos os chats (usado pelo releaseDue quando o envio falha). */
+  async sendManual(item: Item, platforms: string[]): Promise<void> {
+    await this.broadcast((chat) => this.sendManualTo(chat, item, platforms));
+  }
+
   /** Final media + copy-paste text + "Abrir / Publiquei" buttons for the platforms the human must post. */
-  private async sendManual(chat: string, item: Item, platforms: string[]): Promise<void> {
+  private async sendManualTo(chat: string, item: Item, platforms: string[]): Promise<void> {
     const label = postLabel(item);
     const media = manualMedia(item.prepared, platforms);
     const ids: number[] = [];

@@ -5,5 +5,6 @@ export * from "./config.js";
 export * from "./prompts.js";
 export * from "./policy.js";
 export * from "./jobs.js";
+export * from "./retention.js";
 export * from "./app.js";
 export * from "./scheduler.js";

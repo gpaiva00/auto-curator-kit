@@ -36,6 +36,7 @@ Media
 MediaConfig
 MediaDownloader
 MediaHost
+MediaUpload
 ModelsConfig
 Notifier
 Origin
@@ -54,6 +55,7 @@ Publisher
 RawItem
 RawItemParsed
 RejectReason
+RetentionConfig
 RoleConfig
 SETTINGS
 STATUSES

@@ -12,6 +12,7 @@ import {
   type Draft,
   type Item,
   type Media,
+  type MediaUpload,
   type PreparedMedia,
   type Publication,
   type RawItemParsed,
@@ -114,6 +115,20 @@ CREATE TABLE job_runs (
     id: 2,
     name: "publication_note",
     sql: `ALTER TABLE publications ADD COLUMN note TEXT;`,
+  },
+  {
+    id: 3,
+    name: "media_uploads",
+    sql: `
+CREATE TABLE media_uploads (
+  item_id TEXT NOT NULL,
+  local_path TEXT NOT NULL,
+  url TEXT NOT NULL,
+  host TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(item_id, local_path, url, host)
+);
+CREATE INDEX idx_media_uploads_item ON media_uploads(item_id);`,
   },
 ];
 
@@ -384,6 +399,28 @@ export class Store implements StorePort {
 
   recordApproval(id: string, action: "approve" | "reject" | "edit_body" | "edit_headline" | "regenerate" | "published_manual", reason?: string): void {
     this.touch("INSERT INTO approvals (item_id, action, reason, at) VALUES (?,?,?,?)", id, action, reason ?? null, this.now());
+  }
+
+  /** One file uploaded to a media host (dedupe by item + path + url + host). */
+  recordMediaUpload(u: MediaUpload): void {
+    this.touch(
+      "INSERT OR IGNORE INTO media_uploads (item_id, local_path, url, host, created_at) VALUES (?,?,?,?,?)",
+      u.itemId, u.localPath, u.url, u.host, u.createdAt,
+    );
+  }
+
+  mediaUploads(itemId: string): MediaUpload[] {
+    return (this.db.prepare("SELECT * FROM media_uploads WHERE item_id = ? ORDER BY created_at, url").all(itemId) as Row[]).map((r) => ({
+      itemId: r.item_id as string,
+      localPath: r.local_path as string,
+      url: r.url as string,
+      host: r.host as string,
+      createdAt: r.created_at as string,
+    }));
+  }
+
+  deleteMediaUpload(itemId: string, url: string): void {
+    this.touch("DELETE FROM media_uploads WHERE item_id = ? AND url = ?", itemId, url);
   }
 
   addPublication(p: { itemId: string; platform: string; publisher: string; status: Publication["status"]; externalId?: string; mode?: string; scheduledAt?: string; error?: string; note?: string }): Publication {

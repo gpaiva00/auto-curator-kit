@@ -117,6 +117,8 @@ export interface Publisher {
   publish(req: PublishRequest): Promise<PublishResult>;
   /** Optional: posts scheduled in the provider (for /agenda). */
   listScheduled?(): Promise<{ externalId: string; platform: string; text: string; scheduledAt?: string }[]>;
+  /** Optional: current state of a published/scheduled post, for media retention. */
+  status?(externalId: string): Promise<{ status: string } | undefined>;
 }
 
 /** Turns a local file into a public URL a provider can fetch (R2, imgbb...). */
@@ -124,6 +126,8 @@ export interface MediaHost {
   readonly name: string;
   supports(kind: "image" | "video" | "document"): boolean;
   upload(localPath: string): Promise<string>;
+  /** Optional: removes a file previously returned by upload() (by its public URL). */
+  remove?(url: string): Promise<void>;
 }
 
 // ------------------------------------------------------------------ LLM + prompts
@@ -147,6 +151,15 @@ export interface PromptProvider {
 }
 
 // ------------------------------------------------------------------ store (implemented by engine, used by telegram)
+
+/** One file uploaded to a media host for an item (used by media retention). */
+export interface MediaUpload {
+  itemId: string;
+  localPath: string;
+  url: string;
+  host: string;
+  createdAt: string;
+}
 
 export interface Publication {
   id: string;
@@ -244,6 +257,8 @@ export interface Notifier {
   sendApproval(item: Item): Promise<number[]>;
   /** Free text notice (skips, failures, schedules). */
   notify(text: string): Promise<void>;
+  /** Optional: media + copy-paste text + "Publiquei" for platforms the human must post (releaseDue failures). */
+  sendManual?(item: Item, platforms: string[]): Promise<void>;
 }
 
 export interface ApprovalUiConfig {

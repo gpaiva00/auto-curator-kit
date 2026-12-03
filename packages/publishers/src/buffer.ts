@@ -6,6 +6,7 @@ import {
   destinationMaxChars,
   type Destination,
   type MediaHost,
+  type MediaUpload,
   type PreparedMedia,
   type PublishRequest,
   type PublishResult,
@@ -26,6 +27,8 @@ mutation CreatePost($input: CreatePostInput!) {
 }`;
 
 const ORGANIZATIONS = "query { account { organizations { id name } } }";
+/** Estado de um post para a retenção de mídia (mesma consulta do perfil-noticias). */
+const POST_STATUS = "query PostStatus($id: PostId!) { post(input: { id: $id }) { id status } }";
 const CHANNELS = "query($organizationId: OrganizationId!) { channels(input: { organizationId: $organizationId }) { id name service isDisconnected } }";
 
 /** Platform name -> Buffer service name, where they differ. */
@@ -38,6 +41,8 @@ export interface BufferPublisherOptions {
   mediaHost?: MediaHost;
   fetch?: typeof fetch;
   endpoint?: string;
+  /** Grava cada arquivo enviado ao host (para a retenção de mídia apagar a cópia certa). */
+  recordUpload?: (upload: MediaUpload) => void;
 }
 
 interface BufferChannel {
@@ -69,6 +74,8 @@ export class BufferPublisher implements Publisher {
   private readonly discovered = new Map<string, string>();
   /** URLs já enviadas nesta instância, por caminho local + tamanho + mtime (evita subir a mesma mídia de novo). */
   private readonly uploads = new Map<string, string>();
+  /** Valores crus de status já logados (uma vez por valor). */
+  private readonly rawStatuses = new Set<string>();
   private readonly f: typeof fetch;
 
   constructor(private readonly o: BufferPublisherOptions) {
@@ -93,10 +100,13 @@ export class BufferPublisher implements Publisher {
     for (const m of plan.attach) {
       if (m.type === "document") {
         const url = await this.uploadPath(m.localPath);
+        this.recordUpload(req.item.id, m.localPath, url);
         const thumbnailUrl = await this.uploadPath(m.thumbnailPath!);
+        this.recordUpload(req.item.id, m.thumbnailPath!, thumbnailUrl);
         assets.push({ document: { url, thumbnailUrl, title: m.title! } });
       } else {
         const url = await this.uploadPath(m.localPath);
+        this.recordUpload(req.item.id, m.localPath, url);
         assets.push(m.type === "video" ? { video: { url } } : { image: { url } });
       }
     }
@@ -141,6 +151,24 @@ export class BufferPublisher implements Publisher {
       return true;
     });
     return { attach, dropped: eligible.length - attach.length };
+  }
+
+  private recordUpload(itemId: string, localPath: string, url: string): void {
+    try {
+      this.o.recordUpload?.({ itemId, localPath, url, host: this.o.mediaHost?.name ?? "none", createdAt: new Date().toISOString() });
+    } catch { /* registro é observabilidade: nunca derruba a publicação */ }
+  }
+
+  /** Estado do post no Buffer, para a retenção. Devolve undefined quando a API não conhece o id. */
+  async status(externalId: string): Promise<{ status: string } | undefined> {
+    const data = await this.gql<{ post?: { id?: string; status?: string } }>(POST_STATUS, { id: externalId });
+    if (!data.post) return undefined;
+    const raw = String(data.post.status ?? "");
+    if (raw && !this.rawStatuses.has(raw)) {
+      this.rawStatuses.add(raw);
+      console.warn(`[buffer] status bruto: ${raw}`);
+    }
+    return { status: normalizeBufferStatus(raw) };
   }
 
   private async uploadPath(localPath: string): Promise<string> {
@@ -274,9 +302,19 @@ export function channelsFromEnv(
   return out;
 }
 
+/** Normaliza o status do Buffer: só sai da fila em published/error/deleted; o resto segue pending. */
+export function normalizeBufferStatus(raw: string): "published" | "error" | "deleted" | "pending" {
+  const s = raw.trim().toLowerCase();
+  if (["sent", "published", "posted", "shared", "complete", "completed"].includes(s)) return "published";
+  if (["error", "failed", "failure", "bounced"].includes(s)) return "error";
+  if (["deleted", "removed", "not_found", "notfound"].includes(s)) return "deleted";
+  return "pending";
+}
+
 export interface BufferFromEnvOptions {
   fetch?: typeof fetch;
   endpoint?: string;
+  recordUpload?: (upload: MediaUpload) => void;
 }
 
 /** Returns undefined when BUFFER_API_KEY is empty (the manual flow stays in charge). Only buffer destinations are considered. */
@@ -289,5 +327,5 @@ export function createBufferFromEnv(
   const apiKey = env.BUFFER_API_KEY?.trim();
   if (!apiKey) return undefined;
   const buffered = destinations.filter((d) => d.publisher === "buffer");
-  return new BufferPublisher({ apiKey, channels: channelsFromEnv(env, buffered), mediaHost, fetch: opts.fetch, endpoint: opts.endpoint });
+  return new BufferPublisher({ apiKey, channels: channelsFromEnv(env, buffered), mediaHost, fetch: opts.fetch, endpoint: opts.endpoint, recordUpload: opts.recordUpload });
 }

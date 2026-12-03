@@ -520,11 +520,22 @@ export class App implements BotActions {
           this.log.warn(`envio da fila falhou (${p.platform}): ${errMsg(e)}`);
           this.store.updatePublication(p.id, { status: "failed", error: errMsg(e) });
           failed++;
+          // Mesmo pacote manual do ✅: mídia + texto + "Publiquei" para o dono postar à mão.
+          await this.sendManualPackage(item, p.platform);
         }
       }
       if (waitUntil) return `fila: em espera até ${this.hhmm(waitUntil)}`;
       return `fila: ${sent} enviado(s), ${failed} com falha`;
     });
+  }
+
+  private async sendManualPackage(item: Item, platform: string): Promise<void> {
+    if (!this.d.notifier?.sendManual) return;
+    try {
+      await this.d.notifier.sendManual(item, [platform]);
+    } catch (e) {
+      this.log.warn(`pacote manual falhou (${platform}): ${errMsg(e)}`);
+    }
   }
 
   async markPublished(id: string, platform: string): Promise<void> {

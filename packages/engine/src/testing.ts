@@ -133,6 +133,7 @@ export class FakePublisher implements Publisher {
 export class RecordingNotifier implements Notifier {
   readonly approvals: Item[] = [];
   readonly notices: string[] = [];
+  readonly manuals: { itemId: string; platforms: string[] }[] = [];
   private nextId = 100;
   async sendApproval(item: Item): Promise<number[]> {
     this.approvals.push(item);
@@ -140,6 +141,9 @@ export class RecordingNotifier implements Notifier {
   }
   async notify(text: string): Promise<void> {
     this.notices.push(text);
+  }
+  async sendManual(item: Item, platforms: string[]): Promise<void> {
+    this.manuals.push({ itemId: item.id, platforms });
   }
 }
 

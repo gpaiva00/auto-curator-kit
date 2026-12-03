@@ -5,6 +5,7 @@ import {
   type ApprovalUiConfig,
   type LlmPort,
   type Logger,
+  type MediaUpload,
   type Notifier,
   type Preparer,
   type Publisher,
@@ -81,8 +82,10 @@ export function buildRuntime(profileDir: string, env: NodeJS.ProcessEnv, opts: B
   const logger = opts.logger ?? createLogger();
   const { profile } = bundle;
 
+  // O store nasce depois das partes; o registro de uploads usa esta referência tardia.
+  let storeRef: { recordMediaUpload(u: MediaUpload): void } | undefined;
   // Antes de qualquer banco ou rede: fontes, publicadores, host e variáveis das partes ligadas.
-  const parts = resolveParts(bundle, env, { plugins: opts.plugins, withTelegram: opts.withTelegram });
+  const parts = resolveParts(bundle, env, { plugins: opts.plugins, withTelegram: opts.withTelegram, recordUpload: (u) => storeRef?.recordMediaUpload(u) });
   for (const w of parts.issues.filter((i) => i.level === "warning")) logger.warn(w.text);
   for (const chain of Object.values(resolveRoleChain(bundle.models, env))) logger.info(describeChain(chain));
   const errors = parts.issues.filter((i) => i.level === "error");
@@ -90,6 +93,7 @@ export function buildRuntime(profileDir: string, env: NodeJS.ProcessEnv, opts: B
 
   mkdirSync(bundle.dataDir, { recursive: true });
   const store = new Store({ path: join(bundle.dataDir, "curator.db"), timezone: profile.timezone });
+  storeRef = store;
   try {
     const llm: LlmPort = opts.llm ?? new LlmClient({ models: bundle.models, store, env, logger });
     const prompts = new FilePromptProvider({ profileDir: bundle.profileDir, templateDir: bundle.templateDir, profile, draftExtraRequired: bundle.template.draftExtraRequired });
@@ -108,6 +112,7 @@ export function buildRuntime(profileDir: string, env: NodeJS.ProcessEnv, opts: B
             return bot.sendApproval(item);
           },
           notify: (text) => (bot ? bot.notify(text) : Promise.resolve()),
+          sendManual: (item, platforms) => (bot ? bot.sendManual(item, platforms) : Promise.resolve()),
         }
       : undefined;
 

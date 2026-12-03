@@ -158,6 +158,18 @@ export const PipelineConfig = z.object({
 }).strict();
 export type PipelineConfig = z.infer<typeof PipelineConfig>;
 
+export const RetentionConfig = z
+  .object({
+    /** Desligada por padrão: só lista/planeja; a remoção real liga com OK do dono. */
+    enabled: z.boolean().default(false),
+    /** Teto opcional, em dias, para a cópia no host. null = sem teto. */
+    hostMaxDays: z.number().int().positive().nullable().default(null),
+    /** Teto diário de consultas de status ao Buffer. */
+    bufferStatusDailyCap: z.number().int().positive().default(100),
+  })
+  .strict();
+export type RetentionConfig = z.infer<typeof RetentionConfig>;
+
 export const RejectReason = z.object({ code: z.string().regex(/^[a-z0-9_]{1,20}$/), label: z.string().min(1) });
 export type RejectReason = z.infer<typeof RejectReason>;
 
@@ -199,6 +211,7 @@ export const ProfileConfig = z.object({
   editorial: EditorialConfig.default({}),
   pipeline: PipelineConfig.default({}),
   telegram: TelegramConfig.default({}),
+  retention: RetentionConfig.default({}),
   /** "default" = templates/<template>/models.json, or a path relative to the profile dir. */
   models: z.string().default("default"),
   /** Versão do formato deste perfil (ausente = a atual). */

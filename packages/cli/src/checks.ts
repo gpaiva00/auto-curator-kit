@@ -1,4 +1,4 @@
-import { SourceConfig, errMsg, silentLogger, type MediaHost, type Publisher } from "@auto-curator/contracts";
+import { SourceConfig, errMsg, silentLogger, type MediaHost, type MediaUpload, type Publisher } from "@auto-curator/contracts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveRoleChain, type ProfileBundle } from "@auto-curator/engine";
@@ -31,6 +31,8 @@ export interface RuntimeParts {
 export interface ResolveOptions {
   plugins?: KitPlugins;
   withTelegram?: boolean;
+  /** Grava os uploads de mídia no store (ligado no wire; o store nasce depois das partes). */
+  recordUpload?: (upload: MediaUpload) => void;
 }
 
 const has = (env: NodeJS.ProcessEnv, name: string): boolean => Boolean(env[name]?.trim());
@@ -71,7 +73,7 @@ export function resolveParts(bundle: ProfileBundle, env: NodeJS.ProcessEnv, opts
       }
     }
     else {
-      const buffer = createBufferFromEnv(env, profile.destinations, mediaHost);
+      const buffer = createBufferFromEnv(env, profile.destinations, mediaHost, { recordUpload: opts.recordUpload });
       if (buffer) publishers = { buffer };
     }
   } catch (e) {
