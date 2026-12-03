@@ -267,7 +267,7 @@ describe("handshake do CDP com timeout", () => {
       close() { this.readyState = 3; }
       send() {}
     } as unknown as typeof WebSocket;
-    const client = await openCdpClient("ws://fake", { timeoutMs: 500, sendTimeoutMs: 50, WebSocketImpl: Fake });
+    const client = await openCdpClient("ws://fake", { timeoutMs: 500, sendTimeoutMs: 5000, WebSocketImpl: Fake });
     await client.send("Runtime.evaluate", {}).catch(() => {});
     const started = Date.now();
     const err = (await client.send("Runtime.evaluate", {}).catch((e) => e)) as Error;
