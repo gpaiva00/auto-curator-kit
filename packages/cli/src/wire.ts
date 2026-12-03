@@ -116,7 +116,8 @@ export function buildRuntime(profileDir: string, env: NodeJS.ProcessEnv, opts: B
         }
       : undefined;
 
-    const app = new App({ bundle, store, llm, prompts, sources, preparer, publishers, notifier, logger, env, veto });
+    const hosts = parts.mediaHost ? { [parts.mediaHost.name]: parts.mediaHost } : undefined;
+    const app = new App({ bundle, store, llm, prompts, sources, preparer, publishers, notifier, logger, env, veto, ...(hosts ? { hosts } : {}) });
 
     if (opts.withTelegram) {
       // as variáveis do Telegram já foram conferidas em resolveParts

@@ -6,7 +6,7 @@ import { FakePublisher } from "../src/testing.js";
 import { setup } from "./helpers.js";
 
 const now = new Date("2026-11-14T15:00:00.000Z");
-const config = { enabled: true, hostMaxDays: null, bufferStatusDailyCap: 100 };
+const config = { enabled: true, dryRun: true, intervalMinutes: 360, hostMaxDays: null, bufferStatusDailyCap: 100 };
 
 const item = (over: Partial<Item> = {}): Item =>
   ({

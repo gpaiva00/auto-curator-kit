@@ -71,14 +71,26 @@ export class Scheduler {
   }
 }
 
-/** Wires the standard jobs of an App: ingest (reads sources) and pipeline (tick). */
-export function createScheduler(app: { ingestNow(): Promise<string>; tick(): Promise<unknown>; releaseDue(): Promise<string>; isPaused(): boolean; store: Store; bundle: { profile: { pipeline: { intervalsMinutes: { ingest: number; pipeline: number; publish: number } } } } }, logger?: Logger): Scheduler {
+/** Wires the standard jobs of an App: ingest (reads sources), pipeline (tick) and retention. */
+export function createScheduler(
+  app: {
+    ingestNow(): Promise<string>;
+    tick(): Promise<unknown>;
+    releaseDue(): Promise<string>;
+    runRetention?(): Promise<string>;
+    isPaused(): boolean;
+    store: Store;
+    bundle: { profile: { pipeline: { intervalsMinutes: { ingest: number; pipeline: number; publish: number } }; retention?: { intervalMinutes: number } } };
+  },
+  logger?: Logger,
+): Scheduler {
   const iv = app.bundle.profile.pipeline.intervalsMinutes;
-  return new Scheduler({
-    jobs: { ingest: () => app.ingestNow(), pipeline: async () => JSON.stringify(await app.tick()), publish: () => app.releaseDue() },
-    intervalsMinutes: { ingest: iv.ingest, pipeline: iv.pipeline, publish: iv.publish },
-    store: app.store,
-    isPaused: () => app.isPaused(),
-    logger,
-  });
+  const jobs: Record<string, JobFn> = { ingest: () => app.ingestNow(), pipeline: async () => JSON.stringify(await app.tick()), publish: () => app.releaseDue() };
+  const intervalsMinutes: Record<string, number | undefined> = { ingest: iv.ingest, pipeline: iv.pipeline, publish: iv.publish };
+  // Desligada, o job ainda roda no intervalo e só registra que está desligado; nada é planejado nem apagado.
+  if (app.runRetention) {
+    jobs.retention = () => app.runRetention!();
+    intervalsMinutes.retention = app.bundle.profile.retention?.intervalMinutes ?? 360;
+  }
+  return new Scheduler({ jobs, intervalsMinutes, store: app.store, isPaused: () => app.isPaused(), logger });
 }

@@ -162,6 +162,10 @@ export const RetentionConfig = z
   .object({
     /** Desligada por padrão: só lista/planeja; a remoção real liga com OK do dono. */
     enabled: z.boolean().default(false),
+    /** Só calcula e registra o plano; nada é apagado. Padrão seguro. */
+    dryRun: z.boolean().default(true),
+    /** Intervalo do job de retenção, em minutos. */
+    intervalMinutes: z.number().positive().default(360),
     /** Teto opcional, em dias, para a cópia no host. null = sem teto. */
     hostMaxDays: z.number().int().positive().nullable().default(null),
     /** Teto diário de consultas de status ao Buffer. */

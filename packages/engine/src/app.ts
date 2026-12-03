@@ -14,6 +14,7 @@ import {
   type Item,
   type LlmPort,
   type Logger,
+  type MediaHost,
   type Notifier,
   type PreparedMedia,
   type Preparer,
@@ -31,6 +32,7 @@ import {
 import { join } from "node:path";
 import type { ProfileBundle } from "./config.js";
 import * as jobs from "./jobs.js";
+import { runRetentionJob } from "./retention-job.js";
 import { loadVeto, queueGate, type VetoRules } from "./policy.js";
 import { addDay, localInstant, nextSlot } from "./slots.js";
 import { saveProfileSetting, settingViews } from "./settings.js";
@@ -52,6 +54,8 @@ export interface AppDeps {
   env?: NodeJS.ProcessEnv;
   /** Preloaded veto rules; default: loaded from editorial.vetoFile. */
   veto?: VetoRules;
+  /** Hosts de mídia por nome, usados pela retenção para apagar a cópia remota. */
+  hosts?: Record<string, MediaHost | undefined>;
 }
 
 export interface TickResult {
@@ -149,6 +153,23 @@ export class App implements BotActions {
 
   async ingestNow(): Promise<string> {
     return jobs.summarizeIngest(await this.ingest());
+  }
+
+  /** Job periódico da retenção: consulta o Buffer e planeja/aplica, conforme a config. */
+  runRetention(): Promise<string> {
+    return this.exclusive(async () => {
+      const r = await runRetentionJob({
+        store: this.store,
+        config: this.bundle.profile.retention,
+        now: this.clock.now(),
+        logger: this.log,
+        timezone: this.bundle.profile.timezone,
+        ...(this.d.publishers.buffer ? { buffer: this.d.publishers.buffer } : {}),
+        ...(this.d.hosts ? { hosts: this.d.hosts } : {}),
+        ...(this.d.notifier ? { notifier: this.d.notifier } : {}),
+      });
+      return r.summary;
+    });
   }
 
   /** triage -> curate -> prepare -> present (plus expiry of old items). */

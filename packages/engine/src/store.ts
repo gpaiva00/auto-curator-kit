@@ -294,6 +294,13 @@ export class Store implements StorePort {
     return (this.db.prepare(q).all(...sts, limit) as Row[]).map(toItem);
   }
 
+  /** Todos os itens dos status dados, sem limite (job de retenção). */
+  listAll(status: Status[]): Item[] {
+    if (!status.length) return [];
+    const q = `SELECT * FROM items WHERE status IN (${placeholders(status.length)}) ORDER BY created_at ASC, rowid ASC`;
+    return (this.db.prepare(q).all(...status) as Row[]).map(toItem);
+  }
+
   count(status: Status | Status[]): number {
     const sts = Array.isArray(status) ? status : [status];
     return (this.db.prepare(`SELECT COUNT(*) AS n FROM items WHERE status IN (${placeholders(sts.length)})`).get(...sts) as { n: number }).n;
