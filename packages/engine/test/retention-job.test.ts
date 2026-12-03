@@ -105,6 +105,34 @@ describe("job da retenção", () => {
     expect(store.kvGet("retention:buffer:paused-until")).toBe("2026-11-14T15:02:00.000Z");
   });
 
+  it("dry run não grava estado em kv nem notifica", async () => {
+    const store = new Store({ path: ":memory:", clock: fixedClock() });
+    store.insertRaw(
+      { dedupeKey: "t:4", origin: "manual", source: "teste", text: "aprovado", media: [{ type: "image", localPath: "/midia/i4/a.png" }] },
+      { status: "approved" },
+    );
+    const item = store.listAll(["approved"])[0]!;
+    store.addPublication({ itemId: item.id, platform: "linkedin", publisher: "buffer", status: "queued", externalId: "e4", scheduledAt: now.toISOString() });
+    const since = "2026-11-11T10:00:00.000Z"; // 77h antes: passaria do aviso de 72h
+    store.kvSet("retention:buffer:unknown-since:e4", since);
+    const notifier = { notify: vi.fn() };
+    const r = await runRetentionJob({
+      store,
+      config,
+      now,
+      logger: silent,
+      notifier,
+      buffer: { statuses: async () => ({ statuses: new Map([["e4", "unknown"]]), calls: 1, pages: 1, pending: 0 }) },
+      clock: fixedClock(),
+    });
+    expect(notifier.notify).not.toHaveBeenCalled();
+    expect(store.kvGet("retention:buffer:state:e4")).toBeUndefined();
+    expect(store.kvGet("retention:buffer:unknown-since:e4")).toBe(since);
+    expect(store.kvGet("retention:buffer:calls:2026-11-14")).toBeUndefined();
+    expect(store.kvGet("retention:buffer:paused-until")).toBeUndefined();
+    expect(r.delete).toBe(0);
+  });
+
   it("status pending no Buffer mantém a mídia", async () => {
     const store = new Store({ path: ":memory:", clock: fixedClock() });
     store.insertRaw(

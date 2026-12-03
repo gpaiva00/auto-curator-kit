@@ -75,8 +75,8 @@ function readState(store: Store, externalId: string): StoredState | undefined {
 }
 
 /** Estado do item: o pior entre as publicações com Buffer (pending/unknown seguram o plano). */
-function itemBufferState(store: Store, pubs: Publication[]): StoredState | undefined {
-  const states = bufferPubs(pubs).map((p) => readState(store, p.externalId!)).filter(Boolean) as StoredState[];
+function itemBufferState(pubs: Publication[], stateOf: (externalId: string) => StoredState | undefined): StoredState | undefined {
+  const states = bufferPubs(pubs).map((p) => stateOf(p.externalId!)).filter(Boolean) as StoredState[];
   if (!states.length) return undefined;
   const pending = states.find((s) => s.state === "pending" || s.state === "unknown");
   return pending ?? states[0];
@@ -128,7 +128,7 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     d.logger.info(summary);
     return { ...base, pausedUntil, summary };
   }
-  if (pausedUntil) store.kvDel(PAUSED_KEY);
+  if (pausedUntil && !config.dryRun) store.kvDel(PAUSED_KEY);
 
   const items = store.listAll([...STATUSES_FOR_RETENTION]);
   const plans: { plan: RetentionPlan }[] = [];
@@ -148,6 +148,10 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
   let calls = 0;
   let pages = 0;
   let pending = 0;
+  let paused: string | undefined;
+  // Dry run não grava estado: o que o Buffer respondeu vale só para este plano.
+  const persist = !config.dryRun;
+  const polled = new Map<string, StoredState>();
   if (queries.size && d.buffer) {
     const tz = d.timezone ?? "UTC";
     const day = dayKey(now, tz);
@@ -167,9 +171,14 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     pages = r.pages ?? 0;
     pending = r.pending ?? r.skipped;
     const checkedAt = now.toISOString();
-    if (r.pausedUntil) store.kvSet(PAUSED_KEY, r.pausedUntil);
+    if (r.pausedUntil) {
+      paused = r.pausedUntil;
+      if (persist) store.kvSet(PAUSED_KEY, r.pausedUntil);
+    }
     for (const row of r.results) {
       const state = (row.status as BufferState) ?? "unknown";
+      polled.set(row.externalId, { state, checkedAt });
+      if (!persist) continue;
       store.kvSet(stateKey(row.externalId), JSON.stringify({ state, checkedAt }));
       if (state === "unknown") {
         if (!store.kvGet(sinceKey(row.externalId))) store.kvSet(sinceKey(row.externalId), checkedAt);
@@ -178,20 +187,23 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
         store.kvDel(notifiedKey(row.externalId));
       }
     }
-    if (calls) store.kvSet(`${CALLS_KEY}:${day}`, String(usedToday + calls));
+    if (calls && persist) store.kvSet(`${CALLS_KEY}:${day}`, String(usedToday + calls));
   }
 
   // Buffer em 429: mantém os arquivos e não aplica nada neste ciclo.
-  if (pausedUntilNow(store, now)) {
-    const summary = summarize({ ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending, pausedUntil: store.kvGet(PAUSED_KEY) });
+  if ((paused && Date.parse(paused) > now.getTime()) || pausedUntilNow(store, now)) {
+    const until = paused ?? store.kvGet(PAUSED_KEY);
+    const summary = summarize({ ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending, ...(until ? { pausedUntil: until } : {}) });
     d.logger.info(summary);
-    return { ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending, pausedUntil: store.kvGet(PAUSED_KEY), summary };
+    return { ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending, ...(until ? { pausedUntil: until } : {}), summary };
   }
+
+  const stateNow = (externalId: string): StoredState | undefined => polled.get(externalId) ?? readState(store, externalId);
 
   for (const item of items) {
     const pubs = store.publicationsOf(item.id);
     const uploads = store.mediaUploads(item.id);
-    const state = itemBufferState(store, pubs);
+    const state = itemBufferState(pubs, stateNow);
     const externalId = bufferPubs(pubs)[0]?.externalId;
     const manualSent: Record<string, string> = {};
     for (const p of pubs) {
@@ -211,8 +223,8 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     });
     plans.push({ plan });
 
-    // Aviso de 72h sem status: uma vez por episódio.
-    if (plan.notify && d.notifier && externalId) {
+    // Aviso de 72h sem status: uma vez por episódio. Dry run não notifica.
+    if (!config.dryRun && plan.notify && d.notifier && externalId) {
       try {
         await d.notifier.notify(plan.notify);
         store.kvSet(notifiedKey(externalId), store.kvGet(sinceKey(externalId)) ?? now.toISOString());
