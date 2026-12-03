@@ -174,6 +174,10 @@ export interface BufferStatusPollResult {
   results: { itemId: string; externalId: string; status: string }[];
   skipped: number;
   pausedUntil?: string;
+  /** Páginas de posts buscadas neste ciclo (lote). */
+  pages?: number;
+  /** Ids que ficaram sem status e voltam no próximo ciclo. */
+  pending?: number;
 }
 
 /**
@@ -182,13 +186,17 @@ export interface BufferStatusPollResult {
  */
 export async function pollBufferStatuses(args: {
   /** Lote: uma listagem por organização no ciclo (preferido). `maxCalls` limita as requisições. */
-  statuses?: (ids: string[], opts?: { maxCalls?: number }) => Promise<BatchStatusResult | Map<string, string>>;
+  statuses?: (ids: string[], opts?: { maxCalls?: number; maxPages?: number }) => Promise<BatchStatusResult | Map<string, string>>;
   /** Fallback por id (compatibilidade). */
   status?: (externalId: string) => Promise<{ status: string } | undefined>;
   queries: BufferStatusQuery[];
   dailyCap: number;
   usedToday?: number;
   now: Date;
+  /** Teto de páginas por ciclo (padrão 3); o que sobrar volta no próximo. */
+  maxPagesPerCycle?: number;
+  /** Log do ciclo: páginas gastas e ids pendentes. */
+  log?: (message: string) => void;
 }): Promise<BufferStatusPollResult & { calls: number }> {
   const used = args.usedToday ?? 0;
   const room = Math.max(0, args.dailyCap - used);
@@ -198,11 +206,19 @@ export async function pollBufferStatuses(args: {
 
   if (args.statuses) {
     try {
-      const r = await args.statuses(args.queries.map((q) => q.externalId), { maxCalls: room });
+      const r = await args.statuses(args.queries.map((q) => q.externalId), {
+        maxCalls: room,
+        maxPages: args.maxPagesPerCycle ?? 3,
+      });
       const map = r instanceof Map ? r : r.statuses;
       const calls = r instanceof Map ? 1 : r.calls;
+      const pages = r instanceof Map ? 1 : (r.pages ?? 1);
+      const pending = r instanceof Map
+        ? args.queries.filter((q) => !map.has(q.externalId)).length
+        : (r.pending ?? args.queries.filter((q) => !map.has(q.externalId)).length);
+      args.log?.(`retenção: status em ${pages} página(s), ${pending} pendente(s) para o próximo ciclo`);
       for (const q of args.queries) results.push({ ...q, status: map.get(q.externalId) ?? "unknown" });
-      return { results, skipped: 0, calls };
+      return { results, skipped: 0, calls, pages, pending };
     } catch (e) {
       const calls = e instanceof PublishError ? (e.opts.calls ?? 1) : 1;
       if (e instanceof PublishError && e.opts.retryAfterSec !== undefined && e.opts.retryAfterSec !== null) {
@@ -232,17 +248,28 @@ export async function pollBufferStatuses(args: {
 }
 
 /**
- * Estimativa de chamadas/dia com o lote: cada página de 100 posts conta 1 requisição, e
- * `batchCallsPerOrg` é o número de páginas por organização por ciclo (2h = 12 ciclos).
- * A publicação continua uma chamada por post. A consulta de organizações é cacheada por processo.
+ * Estimativa de pior caso com o lote: cada página de 100 posts conta 1 requisição, e
+ * `batchCallsPerOrg` é o número de páginas por organização por ciclo (2h = 12 ciclos). O padrão é
+ * o teto de 3 páginas por ciclo. A publicação continua uma chamada por post. A consulta de
+ * organizações é cacheada por processo. `spent30Days` abate o que a conta já gastou na janela.
  */
 export function estimateBufferStatusCalls(
   postsPerDay: number,
-  opts: { cyclesPerDay?: number; organizations?: number; batchCallsPerOrg?: number } = {},
-): { publish: number; statusBatch: number; perDay: number; per30Days: number; headroom30Days: number; note: string } {
+  opts: { cyclesPerDay?: number; organizations?: number; batchCallsPerOrg?: number; spent30Days?: number } = {},
+): {
+  publish: number;
+  statusBatch: number;
+  perDay: number;
+  per30Days: number;
+  spent30Days: number;
+  headroom30Days: number;
+  headroomAfterSpent30Days: number;
+  note: string;
+} {
   const cycles = opts.cyclesPerDay ?? 12;
   const orgs = opts.organizations ?? 1;
-  const calls = opts.batchCallsPerOrg ?? 1;
+  const calls = opts.batchCallsPerOrg ?? 3;
+  const spent = Math.max(0, opts.spent30Days ?? 0);
   const publish = Math.max(0, postsPerDay);
   const statusBatch = Math.max(0, cycles) * Math.max(0, orgs) * Math.max(0, calls);
   const perDay = statusBatch + publish;
@@ -252,7 +279,9 @@ export function estimateBufferStatusCalls(
     statusBatch,
     perDay,
     per30Days,
+    spent30Days: spent,
     headroom30Days: 3000 - per30Days,
-    note: "lote: cada página de 100 posts conta 1 requisição; paginação só se hasNextPage; o teto diário interrompe antes de estourar",
+    headroomAfterSpent30Days: 3000 - per30Days - spent,
+    note: "pior caso: 3 páginas de 100 posts por ciclo (2h), cada página conta 1; o que sobra fica para o próximo ciclo; o teto diário interrompe antes de estourar",
   };
 }

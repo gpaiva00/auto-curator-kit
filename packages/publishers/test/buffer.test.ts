@@ -529,5 +529,40 @@ describe("BufferPublisher: lote de status", () => {
     expect(r.capped).toBe(true);
     expect(r.statuses.size).toBe(0);
     expect(net.postsCalls).toBe(0);
+    expect(r.pages).toBe(0);
+  });
+
+  it("teto de 3 páginas por ciclo: para, guarda o cursor e retoma no próximo", async () => {
+    const afters: (string | null)[] = [];
+    const f = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const q = String(JSON.parse(String(init?.body ?? "{}")).query ?? "");
+      if (q.includes("account {")) return json({ data: { account: { organizations: [{ id: "o1" }] } } });
+      const m = /after: "([^"]+)"/.exec(q);
+      afters.push(m ? m[1] : null);
+      const n = afters.length;
+      return json({ data: { posts: { edges: [{ node: { id: `p${n}`, status: "sent" } }], pageInfo: { hasNextPage: true, endCursor: `c${n}` } } } });
+    }) as unknown as typeof fetch;
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: f });
+
+    const first = await pub.statuses(["z"]);
+    expect(first.pages).toBe(3);
+    expect(first.calls).toBe(4); // 1 organizações + 3 páginas
+    expect(first.pending).toBe(1);
+    expect(first.pagesCapped).toBe(true);
+    expect(afters).toEqual([null, "c1", "c2"]);
+
+    const second = await pub.statuses(["z"]);
+    expect(second.pages).toBe(3);
+    expect(afters.slice(3)).toEqual(["c3", "c4", "c5"]);
+  });
+
+  it("para na primeira página quando já tem todos os ids pedidos", async () => {
+    const net = batchNet([{ edges: [{ id: "a", status: "sent" }], hasNextPage: true, endCursor: "c1" }]);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
+    const r = await pub.statuses(["a"]);
+    expect(r.pages).toBe(1);
+    expect(r.pending).toBe(0);
+    expect(net.postsCalls).toBe(1);
+    expect(r.pagesCapped).toBeUndefined();
   });
 });

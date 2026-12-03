@@ -19,6 +19,14 @@ const ENDPOINT = "https://api.buffer.com";
 const TIMEOUT_MS = 30_000;
 const DEFAULT_RETRY_AFTER_SEC = 900;
 
+/**
+ * Teto de páginas por ciclo da retenção. A listagem vem por createdAt desc, então 3 páginas de 100
+ * cobrem os posts recentes, que são o acervo consultado. Sem teto, uma conta grande poderia gastar
+ * dezenas de requisições num único ciclo e estourar a cota de 3.000/30 dias, mesmo com o teto diário.
+ * O que sobrar continua no ciclo seguinte, a partir do cursor salvo.
+ */
+const MAX_STATUS_PAGES_PER_CYCLE = 3;
+
 const CREATE_POST = `
 mutation CreatePost($input: CreatePostInput!) {
   createPost(input: $input) {
@@ -81,6 +89,8 @@ export class BufferPublisher implements Publisher {
   private orgsCache?: string[];
   /** Lote recente (mesmo ciclo): evita repetir a listagem. */
   private batchCache?: { at: number; statuses: Map<string, string> };
+  /** Cursor por organização para retomar a paginação no próximo ciclo (o que sobrou do teto de páginas). */
+  private batchCursors = new Map<string, string>();
   private readonly f: typeof fetch;
 
   constructor(private readonly o: BufferPublisherOptions) {
@@ -174,40 +184,53 @@ export class BufferPublisher implements Publisher {
    * Status em lote para a retenção: uma listagem por organização (paginada só se hasNextPage),
    * com cache curto para o mesmo ciclo. Devolve só os ids encontrados e conta cada requisição
    * HTTP real (consulta de organizações e cada página contam 1). Com `maxCalls`, para antes de
-   * estourar o orçamento e devolve `capped: true`.
+   * estourar o orçamento. Com `maxPages` (padrão 3), para ao fim do teto do ciclo e guarda o cursor
+   * para retomar no próximo; devolve páginas gastas e ids pendentes.
    */
-  async statuses(ids: string[], opts: { maxCalls?: number } = {}): Promise<BatchStatusResult> {
+  async statuses(ids: string[], opts: { maxCalls?: number; maxPages?: number } = {}): Promise<BatchStatusResult> {
     const maxCalls = opts.maxCalls ?? Number.POSITIVE_INFINITY;
+    const maxPages = Math.max(1, Math.floor(opts.maxPages ?? MAX_STATUS_PAGES_PER_CYCLE));
     const wanted = new Set(ids);
     const out = new Map<string, string>();
-    if (!wanted.size) return { statuses: out, calls: 0 };
-    if (maxCalls < 1) return { statuses: out, calls: 0, capped: true };
+    const missingCount = () => [...wanted].filter((id) => !out.has(id)).length;
+    if (!wanted.size) return { statuses: out, calls: 0, pages: 0, pending: 0 };
+    if (maxCalls < 1) return { statuses: out, calls: 0, pages: 0, pending: wanted.size, capped: true };
     if (this.batchCache && Date.now() - this.batchCache.at < 60_000) {
       for (const id of wanted) {
         const st = this.batchCache.statuses.get(id);
         if (st) out.set(id, st);
       }
-      return { statuses: out, calls: 0 };
+      return { statuses: out, calls: 0, pages: 0, pending: missingCount() };
     }
     let calls = 0;
+    let pages = 0;
     let capped = false;
+    let pagesCapped = false;
     try {
       const orgs: string[] = [];
       if (this.orgsCache) {
         orgs.push(...this.orgsCache);
       } else {
-        if (calls >= maxCalls) return { statuses: out, calls, capped: true };
+        if (calls >= maxCalls) return { statuses: out, calls, pages, pending: wanted.size, capped: true };
         calls++;
         orgs.push(...(await this.organizations()));
       }
       const found = new Map<string, string>();
       outer: for (const orgId of orgs) {
-        let after: string | undefined;
-        for (let page = 0; page < 5; page++) {
+        // Retoma do cursor salvo quando o ciclo anterior parou no teto de páginas.
+        let after = this.batchCursors.get(orgId);
+        for (;;) {
+          // Parada antecipada: já temos o status de todos os ids que este ciclo precisa.
+          if ([...wanted].every((id) => found.has(id))) break outer;
+          if (pages >= maxPages) {
+            pagesCapped = true;
+            break outer;
+          }
           if (calls >= maxCalls) {
             capped = true;
             break outer;
           }
+          pages++;
           calls++;
           const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { status: [scheduled, sent, error] }, sort: [{ field: createdAt, direction: desc }] }, first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { id status } } pageInfo { hasNextPage endCursor } } }`;
           const data = await this.gql<{ posts?: { edges?: { node?: { id?: string; status?: string } }[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } }>(q);
@@ -218,18 +241,34 @@ export class BufferPublisher implements Publisher {
             this.logRawStatus(raw);
             found.set(id, normalizeBufferStatus(raw));
           }
-          if (!data.posts?.pageInfo?.hasNextPage) break;
+          if (!data.posts?.pageInfo?.hasNextPage) {
+            this.batchCursors.delete(orgId);
+            break;
+          }
           after = data.posts.pageInfo.endCursor;
-          if (!after) break;
-          if ([...wanted].every((id) => found.has(id))) break;
+          if (!after) {
+            this.batchCursors.delete(orgId);
+            break;
+          }
+          this.batchCursors.set(orgId, after);
         }
       }
-      if (!capped) this.batchCache = { at: Date.now(), statuses: found };
+      const allFound = [...wanted].every((id) => found.has(id));
+      // Achou tudo: a próxima varredura recomeça do topo para pegar posts novos.
+      if (allFound) this.batchCursors.clear();
+      if (!capped && !pagesCapped) this.batchCache = { at: Date.now(), statuses: found };
       for (const id of wanted) {
         const st = found.get(id);
         if (st) out.set(id, st);
       }
-      return { statuses: out, calls, capped: capped || undefined };
+      return {
+        statuses: out,
+        calls,
+        pages,
+        pending: [...wanted].filter((id) => !found.has(id)).length,
+        capped: capped || undefined,
+        pagesCapped: pagesCapped || undefined,
+      };
     } catch (e) {
       if (e instanceof PublishError) e.opts.calls = calls;
       throw e;

@@ -115,8 +115,14 @@ export class PublishError extends KitError {
 export interface BatchStatusResult {
   statuses: Map<string, string>;
   calls: number;
+  /** Páginas de posts efetivamente buscadas neste ciclo. */
+  pages?: number;
+  /** Ids pedidos que ainda não apareceram; ficam para o próximo ciclo. */
+  pending?: number;
   /** true quando o orçamento (`maxCalls`) acabou antes da listagem terminar. */
   capped?: boolean;
+  /** true quando o limite de páginas do ciclo acabou antes da listagem terminar. */
+  pagesCapped?: boolean;
 }
 
 /** Schedules/publishes on one platform. Only "buffer" today; "manual" is handled by the engine + Telegram. */
@@ -128,7 +134,7 @@ export interface Publisher {
   /** Optional: current state of a published/scheduled post, for media retention. */
   status?(externalId: string): Promise<{ status: string } | undefined>;
   /** Optional: batch state (one provider listing per organization), for media retention. */
-  statuses?(ids: string[], opts?: { maxCalls?: number }): Promise<BatchStatusResult | Map<string, string>>;
+  statuses?(ids: string[], opts?: { maxCalls?: number; maxPages?: number }): Promise<BatchStatusResult | Map<string, string>>;
 }
 
 /** Turns a local file into a public URL a provider can fetch (R2, imgbb...). */

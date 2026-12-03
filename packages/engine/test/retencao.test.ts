@@ -194,14 +194,20 @@ describe("retenção: consulta ao Buffer", () => {
     expect(r.skipped).toBe(1);
   });
 
-  it("estimativa por dia com lote: 4 e 20 posts", () => {
-    const four = estimateBufferStatusCalls(4);
-    expect(four).toMatchObject({ publish: 4, statusBatch: 12, perDay: 16, per30Days: 480, headroom30Days: 2520 });
-    const twenty = estimateBufferStatusCalls(20);
-    expect(twenty).toMatchObject({ publish: 20, statusBatch: 12, perDay: 32, per30Days: 960, headroom30Days: 2040 });
-    const paginated4 = estimateBufferStatusCalls(4, { batchCallsPerOrg: 2 });
-    expect(paginated4).toMatchObject({ statusBatch: 24, perDay: 28, per30Days: 840, headroom30Days: 2160 });
-    expect(four.note).toContain("lote");
+  it("estimativa de pior caso: 3 páginas por ciclo, 4 e 20 posts, com 199 já gastas", () => {
+    const four = estimateBufferStatusCalls(4, { spent30Days: 199 });
+    expect(four).toMatchObject({
+      publish: 4, statusBatch: 36, perDay: 40, per30Days: 1200,
+      spent30Days: 199, headroom30Days: 1800, headroomAfterSpent30Days: 1601,
+    });
+    const twenty = estimateBufferStatusCalls(20, { spent30Days: 199 });
+    expect(twenty).toMatchObject({
+      publish: 20, statusBatch: 36, perDay: 56, per30Days: 1680,
+      headroom30Days: 1320, headroomAfterSpent30Days: 1121,
+    });
+    const twoPages = estimateBufferStatusCalls(4, { batchCallsPerOrg: 2 });
+    expect(twoPages).toMatchObject({ statusBatch: 24, perDay: 28, per30Days: 840, headroom30Days: 2160 });
+    expect(four.note).toContain("3 páginas");
   });
 
   it("lote: uma chamada para todos os ids do ciclo", async () => {
@@ -226,12 +232,15 @@ describe("retenção: consulta ao Buffer", () => {
     expect(r.skipped).toBe(0);
   });
 
-  it("lote conta cada página e repassa o orçamento restante do dia", async () => {
+  it("lote conta cada página, repassa o orçamento e registra páginas/pendentes", async () => {
     const budgets: (number | undefined)[] = [];
+    const pageLimits: (number | undefined)[] = [];
+    const logs: string[] = [];
     const r = await pollBufferStatuses({
       statuses: async (_ids, opts) => {
         budgets.push(opts?.maxCalls);
-        return { statuses: new Map([["e1", "published"]]), calls: 3, capped: true };
+        pageLimits.push(opts?.maxPages);
+        return { statuses: new Map([["e1", "published"]]), calls: 4, pages: 3, pending: 1, capped: true };
       },
       queries: [
         { itemId: "i1", externalId: "e1" },
@@ -240,9 +249,14 @@ describe("retenção: consulta ao Buffer", () => {
       dailyCap: 10,
       usedToday: 4,
       now,
+      log: (m) => void logs.push(m),
     });
     expect(budgets).toEqual([6]);
-    expect(r.calls).toBe(3);
+    expect(pageLimits).toEqual([3]);
+    expect(r.calls).toBe(4);
+    expect(r.pages).toBe(3);
+    expect(r.pending).toBe(1);
+    expect(logs).toEqual(["retenção: status em 3 página(s), 1 pendente(s) para o próximo ciclo"]);
     expect(r.results.map((x) => x.status)).toEqual(["published", "unknown"]);
   });
 
