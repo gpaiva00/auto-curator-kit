@@ -41,6 +41,8 @@ export interface RetentionJobResult {
   bufferPending: number;
   pausedUntil?: string;
   localDeleted: number;
+  /** Arquivos do plano que já não existiam no disco (não contam como apagados). */
+  localAbsent: number;
   hostDeleted: number;
   hostSkipped: number;
   summary: string;
@@ -87,7 +89,7 @@ function summarize(r: Omit<RetentionJobResult, "summary">): string {
   const mode = r.mode === "off" ? "desligada" : r.mode === "dry-run" ? "modo dry run (nada apagado)" : "modo real";
   if (r.mode === "off") return `retenção: ${mode} (retention.enabled=false); nada planejado, nada apagado`;
   const files = `arquivos ${r.localFiles + r.hostFiles} (local ${r.localFiles}, host ${r.hostFiles})`;
-  const applied = r.mode === "apply" ? ` | apagados ${r.localDeleted} local, ${r.hostDeleted} host, ${r.hostSkipped} host sem remove` : "";
+  const applied = r.mode === "apply" ? ` | apagados ${r.localDeleted} local, ${r.localAbsent} já ausentes, ${r.hostDeleted} host, ${r.hostSkipped} host sem remove` : "";
   const paused = r.pausedUntil ? ` | Buffer em espera até ${r.pausedUntil}` : "";
   return `retenção: ${mode} | itens ${r.items}: ${r.delete} delete, ${r.wait} wait, ${r.keep} keep | ${files} | Buffer: ${r.bufferPages} página(s), ${r.bufferPending} pendente(s)${applied}${paused}`;
 }
@@ -111,6 +113,7 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     bufferPages: 0,
     bufferPending: 0,
     localDeleted: 0,
+    localAbsent: 0,
     hostDeleted: 0,
     hostSkipped: 0,
   } as Omit<RetentionJobResult, "summary">;
@@ -187,7 +190,8 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
         store.kvDel(notifiedKey(row.externalId));
       }
     }
-    if (calls && persist) store.kvSet(`${CALLS_KEY}:${day}`, String(usedToday + calls));
+    // A cota é consumo real, também no dry run: grava sempre para o próximo ciclo respeitar o teto.
+    if (calls) store.kvSet(`${CALLS_KEY}:${day}`, String(usedToday + calls));
   }
 
   // Buffer em 429: mantém os arquivos e não aplica nada neste ciclo.
@@ -249,19 +253,25 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     return { ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending, summary };
   }
 
+  let absent = 0;
   const removeLocal =
     d.removeLocal ??
     ((p: string) => {
       // Já sumiu em um ciclo anterior: não é erro, só registra uma vez por arquivo planejado.
       if (!existsSync(p)) {
+        absent++;
         d.logger.info("retenção: arquivo local já ausente; nada a apagar");
         return;
       }
       unlinkSync(p);
     });
   for (const { plan } of plans) {
+    const before = absent;
     const r = await applyRetention(plan, { hosts: d.hosts ?? {}, removeLocal });
-    base.localDeleted += r.localDeleted;
+    // applyRetention conta toda chamada que não lança; o ausente não foi apagado de fato.
+    const missing = absent - before;
+    base.localDeleted += r.localDeleted - missing;
+    base.localAbsent += missing;
     base.hostDeleted += r.hostDeleted;
     base.hostSkipped += r.hostSkipped;
   }

@@ -128,9 +128,26 @@ describe("job da retenção", () => {
     expect(notifier.notify).not.toHaveBeenCalled();
     expect(store.kvGet("retention:buffer:state:e4")).toBeUndefined();
     expect(store.kvGet("retention:buffer:unknown-since:e4")).toBe(since);
-    expect(store.kvGet("retention:buffer:calls:2026-11-14")).toBeUndefined();
+    // A cota é consumo real e entra mesmo em dry run; o resto do estado não.
+    expect(store.kvGet("retention:buffer:calls:2026-11-14")).toBe("1");
     expect(store.kvGet("retention:buffer:paused-until")).toBeUndefined();
     expect(r.delete).toBe(0);
+  });
+
+  it("dry run respeita o teto diário contado pelas chamadas reais", async () => {
+    const store = new Store({ path: ":memory:", clock: fixedClock() });
+    store.insertRaw(
+      { dedupeKey: "t:5", origin: "manual", source: "teste", text: "aprovado", media: [{ type: "image", localPath: "/midia/i5/a.png" }] },
+      { status: "approved" },
+    );
+    const item = store.listAll(["approved"])[0]!;
+    store.addPublication({ itemId: item.id, platform: "linkedin", publisher: "buffer", status: "queued", externalId: "e5", scheduledAt: now.toISOString() });
+    store.kvSet("retention:buffer:calls:2026-11-14", "60");
+    const statuses = vi.fn();
+    const r = await runRetentionJob({ store, config, now, logger: silent, buffer: { statuses }, clock: fixedClock() });
+    expect(statuses).not.toHaveBeenCalled();
+    expect(r.bufferCalls).toBe(0);
+    expect(store.kvGet("retention:buffer:calls:2026-11-14")).toBe("60");
   });
 
   it("arquivo local já ausente loga em tom informativo, sem erro", async () => {
@@ -140,6 +157,9 @@ describe("job da retenção", () => {
     expect(logger.warn).not.toHaveBeenCalled();
     expect(logger.info.mock.calls.some(([m]) => String(m).includes("arquivo local já ausente"))).toBe(true);
     expect(r.mode).toBe("apply");
+    expect(r.localDeleted).toBe(0);
+    expect(r.localAbsent).toBe(1);
+    expect(r.summary).toContain("0 local, 1 já ausentes");
   });
 
   it("status pending no Buffer mantém a mídia", async () => {
