@@ -16,6 +16,20 @@ describe("TelegramApi: texto sempre well-formed", () => {
     expect(wf(n.of("answerCallbackQuery")[0]!.body.text)).toBe(true);
   });
 
+  it("emojis compostos respeitam os limites em unidades UTF-16", async () => {
+    const family = "👨‍👩‍👧‍👦";
+    const n = fakeFetch();
+    const api = new TelegramApi("T", n.f);
+    await api.sendMessage("1", family.repeat(3000));
+    const text = n.of("sendMessage")[0]!.body.text as string;
+    expect(text.length).toBeLessThanOrEqual(4096);
+    expect(wf(text)).toBe(true);
+    await api.sendPhoto("1", tmpFile("a.png"), family.repeat(3000));
+    const caption = n.of("sendPhoto")[0]!.form!.get("caption") as string;
+    expect(caption.length).toBeLessThanOrEqual(1024);
+    expect(wf(caption)).toBe(true);
+  });
+
   it("caption de foto, documento e álbum JSON ficam well-formed", async () => {
     const n = fakeFetch();
     const api = new TelegramApi("T", n.f);

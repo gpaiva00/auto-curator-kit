@@ -15,14 +15,18 @@ function units(text: string): string[] {
 }
 
 /**
- * Cuts to at most `max` units (graphemes, or code points without Segmenter), ending in "…" only when it cut.
- * The result is always well-formed and has no trailing whitespace.
+ * Cuts to at most `max` UTF-16 units, always on a grapheme boundary (or code point without Segmenter),
+ * ending in "…" only when it cut. The result is well-formed, has no trailing whitespace and .length <= max.
  */
 export function safeTruncate(text: string, max: number): string {
   const clean = toWellFormedText(text).trimEnd();
-  const all = units(clean);
-  if (all.length <= max) return clean;
+  if (clean.length <= max) return clean;
   if (max <= 0) return "";
-  const head = all.slice(0, max - 1).join("").trimEnd();
-  return `${head}…`;
+  const budget = max - 1; // the ellipsis takes one UTF-16 unit
+  let head = "";
+  for (const unit of units(clean)) {
+    if (head.length + unit.length > budget) break;
+    head += unit;
+  }
+  return `${head.trimEnd()}…`;
 }
