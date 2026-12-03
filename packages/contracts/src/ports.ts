@@ -119,6 +119,8 @@ export interface Publisher {
   listScheduled?(): Promise<{ externalId: string; platform: string; text: string; scheduledAt?: string }[]>;
   /** Optional: current state of a published/scheduled post, for media retention. */
   status?(externalId: string): Promise<{ status: string } | undefined>;
+  /** Optional: batch state (one provider listing per organization), for media retention. */
+  statuses?(ids: string[]): Promise<Map<string, string>>;
 }
 
 /** Turns a local file into a public URL a provider can fetch (R2, imgbb...). */

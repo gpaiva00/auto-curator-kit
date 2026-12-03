@@ -165,12 +165,50 @@ describe("retenção: consulta ao Buffer", () => {
     expect(r.skipped).toBe(1);
   });
 
-  it("estimativa por dia: 4 e 20 posts", () => {
-    const four = estimateBufferStatusCalls(4, 24);
-    expect(four).toMatchObject({ publish: 4, status: 96, perDay: 100, per30Days: 3000 });
-    const twenty = estimateBufferStatusCalls(20, 24);
-    expect(twenty).toMatchObject({ publish: 20, status: 480, perDay: 500, per30Days: 15000 });
-    expect(four.note).toContain("não tem consulta por vários ids");
+  it("estimativa por dia com lote: 4 e 20 posts", () => {
+    const four = estimateBufferStatusCalls(4);
+    expect(four).toMatchObject({ publish: 4, statusBatch: 12, perDay: 16, per30Days: 480, headroom30Days: 2520 });
+    const twenty = estimateBufferStatusCalls(20);
+    expect(twenty).toMatchObject({ publish: 20, statusBatch: 12, perDay: 32, per30Days: 960, headroom30Days: 2040 });
+    const paginated4 = estimateBufferStatusCalls(4, { batchCallsPerOrg: 2 });
+    expect(paginated4).toMatchObject({ statusBatch: 24, perDay: 28, per30Days: 840, headroom30Days: 2160 });
+    expect(four.note).toContain("lote");
+  });
+
+  it("lote: uma chamada para todos os ids do ciclo", async () => {
+    let calls = 0;
+    const r = await pollBufferStatuses({
+      statuses: async (ids) => {
+        calls++;
+        expect(ids).toEqual(["e1", "e2", "e3"]);
+        return new Map([["e1", "published"], ["e3", "pending"]]);
+      },
+      queries: [
+        { itemId: "i1", externalId: "e1" },
+        { itemId: "i2", externalId: "e2" },
+        { itemId: "i3", externalId: "e3" },
+      ],
+      dailyCap: 60,
+      now,
+    });
+    expect(calls).toBe(1);
+    expect(r.calls).toBe(1);
+    expect(r.results.map((x) => x.status)).toEqual(["published", "unknown", "pending"]);
+    expect(r.skipped).toBe(0);
+  });
+
+  it("429 no lote pausa e respeita o retry-after", async () => {
+    const r = await pollBufferStatuses({
+      statuses: async () => {
+        throw new PublishError("Buffer: rate limit", { retryAfterSec: 120, fatal: true });
+      },
+      queries: [{ itemId: "i1", externalId: "e1" }],
+      dailyCap: 60,
+      now,
+    });
+    expect(r.pausedUntil).toBe("2026-11-14T15:02:00.000Z");
+    expect(r.results).toEqual([]);
+    expect(r.calls).toBe(1);
   });
 });
 

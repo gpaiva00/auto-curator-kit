@@ -461,3 +461,45 @@ describe("BufferPublisher: status e uploads para a retenção", () => {
     expect(uploaded).toEqual([{ itemId: "i1", localPath: "/tmp/a.jpg", url: "https://cdn.test/a.jpg", host: "fake", createdAt: expect.any(String) }]);
   });
 });
+
+describe("BufferPublisher: lote de status", () => {
+  function batchNet(pages: { edges: { id: string; status: string }[]; hasNextPage: boolean; endCursor?: string }[]) {
+    let postsCalls = 0;
+    const f = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const q = String(body.query ?? "");
+      if (q.includes("account {")) return json({ data: { account: { organizations: [{ id: "o1" }] } } });
+      const page = pages[Math.min(postsCalls++, pages.length - 1)]!;
+      return json({ data: { posts: { edges: page.edges.map((e) => ({ node: e })), pageInfo: { hasNextPage: page.hasNextPage, endCursor: page.endCursor ?? null } } } });
+    }) as unknown as typeof fetch;
+    return { f, get postsCalls() { return postsCalls; } };
+  }
+
+  it("mapeia sent, error e scheduled; id ausente não entra no Map", async () => {
+    const net = batchNet([{ edges: [{ id: "a", status: "sent" }, { id: "b", status: "error" }, { id: "c", status: "scheduled" }], hasNextPage: false }]);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
+    const map = await pub.statuses!(["a", "b", "c", "z"]);
+    expect([...map.entries()].sort()).toEqual([["a", "published"], ["b", "error"], ["c", "pending"]]);
+    expect(map.has("z")).toBe(false);
+  });
+
+  it("pagina quando hasNextPage", async () => {
+    const net = batchNet([
+      { edges: [{ id: "a", status: "sent" }], hasNextPage: true, endCursor: "c1" },
+      { edges: [{ id: "b", status: "draft" }], hasNextPage: false },
+    ]);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
+    const map = await pub.statuses!(["a", "b"]);
+    expect(map.get("a")).toBe("published");
+    expect(map.get("b")).toBe("pending");
+    expect(net.postsCalls).toBe(2);
+  });
+
+  it("reaproveita a listagem no mesmo ciclo", async () => {
+    const net = batchNet([{ edges: [{ id: "a", status: "sent" }, { id: "b", status: "sent" }], hasNextPage: false }]);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
+    await pub.statuses!(["a"]);
+    await pub.statuses!(["b"]);
+    expect(net.postsCalls).toBe(1);
+  });
+});

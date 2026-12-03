@@ -76,6 +76,10 @@ export class BufferPublisher implements Publisher {
   private readonly uploads = new Map<string, string>();
   /** Valores crus de status já logados (uma vez por valor). */
   private readonly rawStatuses = new Set<string>();
+  /** Organizações da conta, para o lote de status. */
+  private orgsCache?: string[];
+  /** Lote recente (mesmo ciclo): evita repetir a listagem. */
+  private batchCache?: { at: number; statuses: Map<string, string> };
   private readonly f: typeof fetch;
 
   constructor(private readonly o: BufferPublisherOptions) {
@@ -159,15 +163,68 @@ export class BufferPublisher implements Publisher {
     } catch { /* registro é observabilidade: nunca derruba a publicação */ }
   }
 
+  private logRawStatus(raw: string): void {
+    if (!raw || this.rawStatuses.has(raw)) return;
+    this.rawStatuses.add(raw);
+    console.warn(`[buffer] status bruto: ${raw}`);
+  }
+
+  /**
+   * Status em lote para a retenção: uma consulta por organização (paginada só se hasNextPage),
+   * com cache curto para o mesmo ciclo. Devolve só os ids encontrados.
+   */
+  async statuses(ids: string[]): Promise<Map<string, string>> {
+    const wanted = new Set(ids);
+    const out = new Map<string, string>();
+    if (!wanted.size) return out;
+    if (this.batchCache && Date.now() - this.batchCache.at < 60_000) {
+      for (const id of wanted) {
+        const st = this.batchCache.statuses.get(id);
+        if (st) out.set(id, st);
+      }
+      return out;
+    }
+    const orgs = await this.organizations();
+    const found = new Map<string, string>();
+    for (const orgId of orgs) {
+      let after: string | undefined;
+      for (let page = 0; page < 5; page++) {
+        const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { status: [scheduled, sent, error] }, sort: [{ field: createdAt, direction: desc }] }, first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { id status } } pageInfo { hasNextPage endCursor } } }`;
+        const data = await this.gql<{ posts?: { edges?: { node?: { id?: string; status?: string } }[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } }>(q);
+        for (const e of data.posts?.edges ?? []) {
+          const id = e.node?.id;
+          if (!id) continue;
+          const raw = String(e.node?.status ?? "");
+          this.logRawStatus(raw);
+          found.set(id, normalizeBufferStatus(raw));
+        }
+        if (!data.posts?.pageInfo?.hasNextPage) break;
+        after = data.posts.pageInfo.endCursor;
+        if (!after) break;
+        if ([...wanted].every((id) => found.has(id))) break;
+      }
+    }
+    this.batchCache = { at: Date.now(), statuses: found };
+    for (const id of wanted) {
+      const st = found.get(id);
+      if (st) out.set(id, st);
+    }
+    return out;
+  }
+
+  private async organizations(): Promise<string[]> {
+    if (this.orgsCache) return this.orgsCache;
+    const data = await this.gql<{ account: { organizations: { id: string }[] } }>(ORGANIZATIONS);
+    this.orgsCache = data.account.organizations.map((o) => o.id);
+    return this.orgsCache;
+  }
+
   /** Estado do post no Buffer, para a retenção. Devolve undefined quando a API não conhece o id. */
   async status(externalId: string): Promise<{ status: string } | undefined> {
     const data = await this.gql<{ post?: { id?: string; status?: string } }>(POST_STATUS, { id: externalId });
     if (!data.post) return undefined;
     const raw = String(data.post.status ?? "");
-    if (raw && !this.rawStatuses.has(raw)) {
-      this.rawStatuses.add(raw);
-      console.warn(`[buffer] status bruto: ${raw}`);
-    }
+    this.logRawStatus(raw);
     return { status: normalizeBufferStatus(raw) };
   }
 
@@ -305,7 +362,7 @@ export function channelsFromEnv(
 /** Normaliza o status do Buffer: só sai da fila em published/error/deleted; o resto segue pending. */
 export function normalizeBufferStatus(raw: string): "published" | "error" | "deleted" | "pending" {
   const s = raw.trim().toLowerCase();
-  if (["sent", "published", "posted", "shared", "complete", "completed"].includes(s)) return "published";
+  if (["sent", "published", "posted", "shared", "complete", "completed", "succeeded"].includes(s)) return "published";
   if (["error", "failed", "failure", "bounced"].includes(s)) return "error";
   if (["deleted", "removed", "not_found", "notfound"].includes(s)) return "deleted";
   return "pending";

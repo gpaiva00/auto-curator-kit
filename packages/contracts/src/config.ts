@@ -165,7 +165,7 @@ export const RetentionConfig = z
     /** Teto opcional, em dias, para a cópia no host. null = sem teto. */
     hostMaxDays: z.number().int().positive().nullable().default(null),
     /** Teto diário de consultas de status ao Buffer. */
-    bufferStatusDailyCap: z.number().int().positive().default(100),
+    bufferStatusDailyCap: z.number().int().positive().default(60),
   })
   .strict();
 export type RetentionConfig = z.infer<typeof RetentionConfig>;

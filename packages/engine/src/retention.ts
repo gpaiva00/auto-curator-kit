@@ -33,6 +33,10 @@ export interface RetentionPlan {
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
+/** Ciclo normal da checagem de status no Buffer (2h); depois de falha, tenta em 1h. */
+export const BUFFER_STATUS_INTERVAL_MS = 2 * HOUR;
+export const BUFFER_STATUS_RETRY_MS = HOUR;
+
 const unique = (xs: string[]): string[] => [...new Set(xs.filter(Boolean))];
 
 const localFilesOf = (item: Item): string[] =>
@@ -165,16 +169,36 @@ export interface BufferStatusPollResult {
  * por vários ids nesta integração, então é uma chamada por post. Em 429, para e devolve pausedUntil.
  */
 export async function pollBufferStatuses(args: {
-  status: (externalId: string) => Promise<{ status: string } | undefined>;
+  /** Lote: uma listagem por organização no ciclo (preferido). */
+  statuses?: (ids: string[]) => Promise<Map<string, string>>;
+  /** Fallback por id (compatibilidade). */
+  status?: (externalId: string) => Promise<{ status: string } | undefined>;
   queries: BufferStatusQuery[];
   dailyCap: number;
   usedToday?: number;
   now: Date;
-}): Promise<BufferStatusPollResult> {
+}): Promise<BufferStatusPollResult & { calls: number }> {
   const used = args.usedToday ?? 0;
   const room = Math.max(0, args.dailyCap - used);
   const results: BufferStatusPollResult["results"] = [];
   let skipped = args.queries.length;
+  if (room < 1 || !args.queries.length) return { results, skipped, calls: 0 };
+
+  if (args.statuses) {
+    try {
+      const map = await args.statuses(args.queries.map((q) => q.externalId));
+      for (const q of args.queries) results.push({ ...q, status: map.get(q.externalId) ?? "unknown" });
+      return { results, skipped: 0, calls: 1 };
+    } catch (e) {
+      if (e instanceof PublishError && e.opts.retryAfterSec !== undefined && e.opts.retryAfterSec !== null) {
+        return { results, skipped, pausedUntil: new Date(args.now.getTime() + e.opts.retryAfterSec * 1000).toISOString(), calls: 1 };
+      }
+      for (const q of args.queries) results.push({ ...q, status: "unknown" });
+      return { results, skipped: 0, calls: 1 };
+    }
+  }
+
+  if (!args.status) return { results, skipped, calls: 0 };
   for (const q of args.queries) {
     if (results.length >= room) break;
     try {
@@ -183,23 +207,36 @@ export async function pollBufferStatuses(args: {
       skipped--;
     } catch (e) {
       if (e instanceof PublishError && e.opts.retryAfterSec !== undefined && e.opts.retryAfterSec !== null) {
-        return {
-          results,
-          skipped,
-          pausedUntil: new Date(args.now.getTime() + e.opts.retryAfterSec * 1000).toISOString(),
-        };
+        return { results, skipped, pausedUntil: new Date(args.now.getTime() + e.opts.retryAfterSec * 1000).toISOString(), calls: results.length };
       }
       results.push({ itemId: q.itemId, externalId: q.externalId, status: "unknown" });
       skipped--;
     }
   }
-  return { results, skipped };
+  return { results, skipped, calls: results.length };
 }
 
-/** Estimativa de chamadas/dia. Sem lote na API usada: uma consulta de status por post por checagem. */
-export function estimateBufferStatusCalls(postsPerDay: number, checksPerPostPerDay = 24): { publish: number; status: number; perDay: number; per30Days: number; note: string } {
-  const status = Math.max(0, postsPerDay) * Math.max(0, checksPerPostPerDay);
+/**
+ * Estimativa de chamadas/dia com o lote: uma listagem por organização por ciclo (2h = 12 ciclos;
+ * 2 chamadas por ciclo cobre uma paginação). A publicação continua uma chamada por post.
+ */
+export function estimateBufferStatusCalls(
+  postsPerDay: number,
+  opts: { cyclesPerDay?: number; organizations?: number; batchCallsPerOrg?: number } = {},
+): { publish: number; statusBatch: number; perDay: number; per30Days: number; headroom30Days: number; note: string } {
+  const cycles = opts.cyclesPerDay ?? 12;
+  const orgs = opts.organizations ?? 1;
+  const calls = opts.batchCallsPerOrg ?? 1;
   const publish = Math.max(0, postsPerDay);
-  const perDay = status + publish;
-  return { publish, status, perDay, per30Days: perDay * 30, note: "a API usada não tem consulta por vários ids: uma chamada de status por post" };
+  const statusBatch = Math.max(0, cycles) * Math.max(0, orgs) * Math.max(0, calls);
+  const perDay = statusBatch + publish;
+  const per30Days = perDay * 30;
+  return {
+    publish,
+    statusBatch,
+    perDay,
+    per30Days,
+    headroom30Days: 3000 - per30Days,
+    note: "lote: 1 listagem por organização por ciclo (2h); paginação só se hasNextPage",
+  };
 }

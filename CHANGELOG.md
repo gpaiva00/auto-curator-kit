@@ -11,7 +11,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões s
 
 Compatibilidade: os dois campos são opcionais. Perfis sem `firstScanTake` continuam com `maxNewPerSource` em todas as varreduras, e fontes que não devolvem `skipReason` mantêm o comportamento antigo. A mudança visível é o motivo novo em itens `skipped` vindos do `x-feed`.
 
-- **Retenção de mídia (engine, K10a).** Config `retention` (`enabled=false`, `hostMaxDays=null`, `bufferStatusDailyCap=100`). Nova migração `media_uploads` grava o que subiu ao host; `Publisher.status?` consulta o post no Buffer e `MediaHost.remove?` apaga a cópia (R2; imgBB não tem). `planRetention` calcula o que apagar e quando: descartado apaga local na hora; aprovado manual 24h após o último uso (queued/failed seguram); aprovado com Buffer só depois de sair do Buffer +24h; status desconhecido mantém e avisa após 72h. O `releaseDue`, quando falha, passa a mandar o pacote manual ao Telegram como o ✅ faz.
+- **Retenção de mídia (engine, K10a).** Config `retention` (`enabled=false`, `hostMaxDays=null`, `bufferStatusDailyCap=60`). Nova migração `media_uploads` grava o que subiu ao host; `Publisher.status?`/`statuses?` consultam o Buffer em lote (uma listagem por organização por ciclo de 2h, 1h após falha) e `MediaHost.remove?` apaga a cópia (R2; imgBB não tem). `planRetention` calcula o que apagar e quando: descartado apaga local na hora; aprovado manual 24h após o último uso (queued/failed seguram); aprovado com Buffer só depois de sair do Buffer +24h; status desconhecido mantém e avisa após 72h. O `releaseDue`, quando falha, passa a mandar o pacote manual ao Telegram como o ✅ faz.
 
 ## [0.3.0] - 2026-11-20
 

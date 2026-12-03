@@ -182,9 +182,9 @@ Fontes que fazem prefiltro podem devolver `RawItem.skipReason` (por exemplo, o `
 |---|---|---|
 | `enabled` | `false` | Liga o plano de retenção de mídia. Desligado, nada é apagado (nem listado). A remoção real só liga com OK do dono sobre a lista do acervo. |
 | `hostMaxDays` | `null` | Teto opcional, em dias, para a cópia no host de mídia. `null` desliga. |
-| `bufferStatusDailyCap` | `100` | Teto diário de consultas de status ao Buffer. Em 429, a varredura para e respeita o retry-after. |
+| `bufferStatusDailyCap` | `60` | Teto diário de consultas de status ao Buffer (rede de segurança). O ciclo usa o lote: uma listagem por organização a cada 2h (1h depois de falha); em 429, para e respeita o retry-after. |
 
-Regras: item rejeitado ou descartado apaga o local na transição; aprovado sem Buffer apaga 24h depois do último uso, se não há publicação `queued`/`failed`; aprovado com Buffer só apaga depois que o post sai do Buffer (`published`, erro definitivo ou apagado lá) mais 24h. Status indisponível mantém os arquivos, tenta de novo depois e avisa uma vez após 72h. A remoção no host só acontece onde o host implementa `remove` (R2 sim, imgBB não).
+Regras: item rejeitado ou descartado apaga o local na transição; aprovado sem Buffer apaga 24h depois do último uso, se não há publicação `queued`/`failed`; aprovado com Buffer só apaga depois que o post sai do Buffer (`published`, erro definitivo ou apagado lá) mais 24h. Status indisponível mantém os arquivos, tenta de novo depois e avisa uma vez após 72h. A consulta é em lote: uma listagem por organização por ciclo, paginando só se `hasNextPage`. A remoção no host só acontece onde o host implementa `remove` (R2 sim, imgBB não).
 
 ### `telegram`
 
