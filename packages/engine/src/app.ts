@@ -73,7 +73,8 @@ const BUFFER_LIMIT_HOLD_MS = 2 * 60 * 60 * 1000;
 
 const itemLabel = (item: Item): string => {
   const t = (item.draft?.headline ?? item.title ?? item.id).replace(/\s+/g, " ").trim();
-  return t.length > 60 ? `${t.slice(0, 59)}…` : t;
+  const chars = Array.from(t); // por code point: não parte par surrogate no corte
+  return chars.length > 60 ? `${chars.slice(0, 59).join("")}…` : t;
 };
 
 const shortReason = (s: string, max = 80): string => {

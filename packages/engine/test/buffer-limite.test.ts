@@ -98,6 +98,21 @@ describe("limite do Buffer: approve", () => {
     expect(t.notifier.notices[0]).toContain("Resposta do Buffer: linkedin atingiu o limite de posts agendados");
   });
 
+  it("itemLabel corta por code point: emoji fora do BMP não vira surrogate solto no aviso", async () => {
+    const t = setup({ profile: { destinations: [DEST("linkedin")] } as never });
+    const item = await pendingItem(t, "post com emoji no titulo");
+    const headline = `${"a".repeat(58)}\u{1D690}${"b".repeat(10)}`;
+    t.store.setDraft(item.id, { ...item.draft!, headline });
+    const pub = new ScriptedPublisher(() => {
+      throw new PublishError("Buffer: rate limit", { retryAfterSec: 900, fatal: true });
+    });
+    await appWith(t, pub).approve(item.id);
+    const msg = t.notifier.notices[0]!;
+    expect(msg).toContain(`${"a".repeat(58)}\u{1D690}…`);
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect(loneSurrogate.test(msg)).toBe(false);
+  });
+
   it.each([
     ["5xx", new PublishError("Buffer respondeu HTTP 503")],
     ["timeout/rede", new PublishError("Buffer: falha de rede (fetch failed)")],
