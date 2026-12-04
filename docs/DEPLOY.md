@@ -85,8 +85,8 @@ scripts/chrome-reader.sh [nome] [window|headless|stop]
 
 | Uso | Efeito |
 |---|---|
-| `scripts/chrome-reader.sh` | Perfil `default`, com janela, na porta 9222. |
-| `scripts/chrome-reader.sh astronomia` | Perfil `astronomia`, com janela, na porta 9222 (ou na porta que você definir). |
+| `scripts/chrome-reader.sh` | Perfil `default`, oculto e minimizado, na porta 9222. |
+| `scripts/chrome-reader.sh astronomia` | Perfil `astronomia`, oculto e minimizado, na porta 9222 (ou na porta que você definir). |
 | `scripts/chrome-reader.sh astronomia headless` | Sem janela. Não recomendado: sites barram com mais facilidade e você não vê desafios. |
 | `scripts/chrome-reader.sh astronomia stop` | Encerra o Chrome desse perfil. |
 | `scripts/chrome-reader.sh -h` | Mostra a ajuda do cabeçalho do script. |
@@ -97,12 +97,12 @@ Comportamento:
 - A porta vem de `BROWSER_CDP_URL` **do ambiente do shell** (o script não lê o `.env` do perfil; se quiser usar essa variável, exporte-a antes), senão de `CHROME_READER_PORT`, senão **9222**. O valor de `BROWSER_CDP_URL` no `.env` do perfil precisa bater com a porta escolhida.
 - O app é `/Applications/Google Chrome.app` (troque com `CHROME_APP`).
 - Se já houver um Chrome com depuração naquela porta, o script não abre outro.
-- No modo com janela, o Chrome abre em segundo plano, sem roubar o foco, em `x.com/home` e `instagram.com`.
+- No modo com janela, o Chrome sobe com `--no-startup-window`, oculto e sem URL. O motor cria a primeira aba já minimizada via CDP e confere o estado; se o CDP falhar, o fallback é o `osascript`. Sem garantia de janela minimizada, a instância é encerrada e a leitura devolve `NOT_AVAILABLE`.
 - No `.env` do perfil: `BROWSER_CDP_URL=http://127.0.0.1:<porta>`.
 
 Primeira vez:
 
-1. Abra o Chrome dedicado e entre no X e no Instagram **com uma conta secundária de leitura**, nunca com a conta principal.
+1. Rode o kit uma vez com o Chrome dedicado aberto. Na primeira leitura ele cria uma aba minimizada; restaure a janela e entre no X e no Instagram **com uma conta secundária de leitura**, nunca com a conta principal.
 2. Resolva confirmações de idade e desafios na tela.
 3. Deixe o Chrome aberto. Se você fechá-lo, o leitor para, mas o resto do pipeline segue. O `doctor` mostra "Chrome dedicado acessível" ou a falha.
 

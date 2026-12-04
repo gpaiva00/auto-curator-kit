@@ -201,7 +201,7 @@ export interface CdpReaderOptions {
   random?: () => number;
   /** Test seam: replaces playwright's connectOverCDP. */
   connect?: (cdpUrl: string) => Promise<Connection>;
-  /** Opens the dedicated Chrome when its port is down (see launch.ts). Never throws. */
+  /** Opens the dedicated Chrome when its port is down (see launch.ts). Throws NOT_AVAILABLE when it cannot stay hidden. */
   launch?: () => Promise<void>;
   /** Test seam: makes sure a page target exists. Defaults to ensurePageTarget. */
   ensurePage?: () => Promise<void>;
@@ -232,7 +232,11 @@ export class CdpPageReader implements PageReader {
     if (!this.o.launch) return false;
     // one launch at a time, however many reads ask at once
     this.launching ??= this.o.launch().finally(() => (this.launching = undefined));
-    await this.launching;
+    try { await this.launching; } catch (e) {
+      // A launch that cannot guarantee a hidden window must say why; do not hide it behind the generic hint.
+      if (e instanceof BrowserError) throw e;
+      throw new BrowserError(BROWSER_HINT, "NOT_AVAILABLE");
+    }
     return this.probe();
   }
 

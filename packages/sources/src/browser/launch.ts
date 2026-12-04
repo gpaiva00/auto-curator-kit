@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { kitRoot } from "@auto-curator/contracts/kit-root";
+import { BrowserError } from "./errors.js";
+import { ensureHiddenChrome, killDedicatedProfile, type HiddenResult, type MinimizeDeps } from "./minimize.js";
 
 /** The kit's scripts/chrome-reader.sh. */
 export const DEFAULT_READER_SCRIPT = join(kitRoot(), "scripts", "chrome-reader.sh");
@@ -12,13 +15,28 @@ export interface LaunchOptions {
   /** Path to chrome-reader.sh. Defaults to DEFAULT_READER_SCRIPT. */
   script?: string;
   timeoutMs?: number;
+  /** Dedicated profile path. Defaults to CHROME_READER_PROFILE or ~/.auto-curator/chrome-<name>. */
+  profile?: string;
+  /** Test seams. */
+  runScript?: (script: string, args: string[], env: NodeJS.ProcessEnv) => Promise<void>;
+  hidden?: (deps: MinimizeDeps) => Promise<HiddenResult>;
+  killProfile?: (profile: string) => Promise<void>;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-async function cdpUp(cdpUrl: string): Promise<boolean> {
+const runChromeReader = (script: string, args: string[], env: NodeJS.ProcessEnv) =>
+  new Promise<void>((done) => { execFile("bash", [script, ...args], { env, timeout: 30_000 }, () => done()); });
+
+export function readerProfile(o: Pick<LaunchOptions, "name" | "profile">, env: NodeJS.ProcessEnv = process.env): string {
+  return o.profile ?? env.CHROME_READER_PROFILE ?? join(homedir(), ".auto-curator", `chrome-${o.name ?? "default"}`);
+}
+
+async function cdpUp(cdpUrl: string, fetchImpl: typeof fetch): Promise<boolean> {
   try {
-    const r = await fetch(new URL("/json/version", cdpUrl), { signal: AbortSignal.timeout(1000) });
+    const r = await fetchImpl(new URL("/json/version", cdpUrl), { signal: AbortSignal.timeout(1000) });
     return r.ok;
   } catch {
     return false;
@@ -26,71 +44,48 @@ async function cdpUp(cdpUrl: string): Promise<boolean> {
 }
 
 /**
- * Minimizes every window of the debug Chrome on cdpUrl (only that instance: other Chromes are not touched).
- * Returns how many windows it found; 0 means the first page has not appeared yet.
- */
-async function minimizeWindows(cdpUrl: string): Promise<number> {
-  const info = (await (await fetch(new URL("/json/version", cdpUrl), { signal: AbortSignal.timeout(2000) })).json()) as { webSocketDebuggerUrl: string };
-  const ws = new WebSocket(info.webSocketDebuggerUrl);
-  const pending = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
-  let seq = 0;
-  ws.onmessage = (ev) => {
-    const m = JSON.parse(String(ev.data)) as { id?: number; result?: any; error?: { message: string } };
-    const p = m.id !== undefined ? pending.get(m.id) : undefined;
-    if (!p) return;
-    pending.delete(m.id!);
-    if (m.error) p.fail(new Error(m.error.message));
-    else p.ok(m.result);
-  };
-  await new Promise<void>((ok, fail) => {
-    ws.onopen = () => ok();
-    ws.onerror = () => fail(new Error("DevTools websocket failed"));
-  });
-  const send = (method: string, params: object = {}) =>
-    new Promise<any>((ok, fail) => {
-      const id = ++seq;
-      pending.set(id, { ok, fail });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  try {
-    const { targetInfos } = await send("Target.getTargets");
-    const windows = new Set<number>();
-    for (const t of targetInfos as { type: string; targetId: string }[]) {
-      if (t.type !== "page") continue;
-      const { windowId } = await send("Browser.getWindowForTarget", { targetId: t.targetId });
-      if (windows.has(windowId)) continue;
-      windows.add(windowId);
-      await send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
-    }
-    return windows.size;
-  } finally {
-    ws.close(); // only the DevTools connection; Chrome stays open
-  }
-}
-
-/**
- * Opens the dedicated Chrome when its debug port is down, in the background (open -g: no focus stolen), then
- * minimizes its window through the DevTools protocol. Never throws: if it cannot start, the reader reports NOT_AVAILABLE.
+ * Opens the dedicated Chrome when its debug port is down, hidden and minimized. The script starts it
+ * with --no-startup-window (no window to flash); the engine creates the first tab already minimized
+ * through CDP and verifies it, with osascript as fallback. If neither can guarantee a minimized
+ * window, this process kills the instance it started and throws NOT_AVAILABLE instead of leaving a
+ * visible Chrome.
+ *
+ * A port that already answers is never relaunched: the owner may be using that window.
  */
 export async function launchDedicatedChrome(o: LaunchOptions): Promise<void> {
   const port = new URL(o.cdpUrl).port || "9222";
+  const fetchImpl = o.fetchImpl ?? fetch;
+  if (await cdpUp(o.cdpUrl, fetchImpl)) return;
+
   const script = o.script ?? DEFAULT_READER_SCRIPT;
+  const profile = readerProfile(o);
   const deadline = Date.now() + (o.timeoutMs ?? 60_000);
-  await new Promise<void>((done) => {
-    execFile(
-      "bash",
-      [script, o.name ?? "default", "window"],
-      { env: { ...process.env, BROWSER_CDP_URL: o.cdpUrl, CHROME_READER_PORT: port }, timeout: 30_000 },
-      () => done(),
+  const env = { ...process.env, BROWSER_CDP_URL: o.cdpUrl, CHROME_READER_PORT: port, CHROME_READER_PROFILE: profile };
+
+  await (o.runScript ?? runChromeReader)(script, [o.name ?? "default", "window"], env);
+  while (Date.now() < deadline && !(await cdpUp(o.cdpUrl, fetchImpl))) await (o.sleep ?? sleep)(500);
+  if (!(await cdpUp(o.cdpUrl, fetchImpl))) {
+    await (o.killProfile ?? killDedicatedProfile)(profile);
+    throw new BrowserError(
+      `o Chrome dedicado não abriu a porta ${port}. Rode scripts/chrome-reader.sh ${o.name ?? "default"} e confira o log.`,
+      "NOT_AVAILABLE",
     );
-  });
-  while (Date.now() < deadline && !(await cdpUp(o.cdpUrl))) await sleep(500);
-  while (Date.now() < deadline) {
+  }
+
+  const deps: MinimizeDeps = { cdpUrl: o.cdpUrl, profile, fetchImpl };
+  try {
     try {
-      if ((await minimizeWindows(o.cdpUrl)) > 0) return;
+      await (o.hidden ?? ensureHiddenChrome)(deps);
     } catch {
-      // port answers but DevTools is not ready yet: retry
+      // one retry: the window may still be settling right after the port answers
+      await (o.sleep ?? sleep)(500);
+      await (o.hidden ?? ensureHiddenChrome)(deps);
     }
-    await sleep(500);
+  } catch (e) {
+    await (o.killProfile ?? killDedicatedProfile)(profile);
+    throw new BrowserError(
+      `o Chrome dedicado subiu, mas não consegui garantir a janela minimizada; encerrei essa instância para não deixar janela visível. ${e instanceof Error ? e.message : String(e)}`,
+      "NOT_AVAILABLE",
+    );
   }
 }

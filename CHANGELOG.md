@@ -19,6 +19,10 @@ Compatibilidade: os dois campos são opcionais. Perfis sem `firstScanTake` conti
 
 - **Contagem real e teto de páginas do lote de status.** `Publisher.statuses` recebe `maxCalls`/`maxPages` e devolve `{ statuses, calls, pages, pending, capped, pagesCapped }`; `calls` conta cada página de 100 posts e a consulta de organizações. O `bufferStatusDailyCap` vira orçamento de requisições e o ciclo gasta no máximo 3 páginas, parando antes de estourar a cota; o restante retoma no ciclo seguinte pelo cursor. O log do ciclo registra páginas e pendentes. A estimativa de pior caso passou a usar 3 páginas por ciclo. `statuses` ainda aceita devolver só o `Map`, contado como 1 chamada.
 
+### Corrigido
+
+- **Chrome de leitura sobe sempre oculto e minimizado.** O modo `window` agora inicia com `--no-startup-window`, sem URL de argumento, e o motor cria a primeira aba minimizada via CDP antes de qualquer navegação; se o CDP falhar, um fallback `osascript` minimiza as janelas do perfil e confere `AXMinimized`. Sem garantia de janela minimizada, o motor encerra a instância que abriu e a leitura devolve `NOT_AVAILABLE`, em vez de deixar uma janela visível. Porta já aberta e modo `headless` continuam como estavam.
+
 ## [0.3.0] - 2026-11-20
 
 Asset `auto-curator-kit-0.3.0.tgz` · SHA-256 `f6e91165cfce53aa69bb26fd271d1d56277cc1134dc49bbc60f0bc0acc33c7c2`
