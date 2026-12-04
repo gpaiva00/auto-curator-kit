@@ -114,6 +114,40 @@ describe("retenção: plano", () => {
     expect(del.action).toBe("delete");
   });
 
+  it("usa a data de publicação do Buffer; checkedAt é só fallback", () => {
+    const bufferPub = [pub({ publisher: "buffer", status: "published", externalId: "e1" })];
+    const old = planRetention({
+      item: item(),
+      publications: bufferPub,
+      uploads: [],
+      config,
+      now,
+      buffer: { state: "published", checkedAt: now.toISOString(), publishedAt: "2026-11-12T10:00:00.000Z" },
+    });
+    expect(old.action).toBe("delete");
+
+    const recent = planRetention({
+      item: item(),
+      publications: bufferPub,
+      uploads: [],
+      config,
+      now,
+      buffer: { state: "published", checkedAt: "2026-11-13T10:00:00.000Z", publishedAt: "2026-11-14T08:00:00.000Z" },
+    });
+    expect(recent.action).toBe("wait");
+    expect(recent.deleteAt).toBe("2026-11-15T08:00:00.000Z");
+
+    const fallback = planRetention({
+      item: item(),
+      publications: bufferPub,
+      uploads: [],
+      config,
+      now,
+      buffer: { state: "published", checkedAt: "2026-11-12T10:00:00.000Z" },
+    });
+    expect(fallback.action).toBe("delete");
+  });
+
   it("status desconhecido fica guardado e avisa uma vez após 72h", () => {
     const bufferPub = [pub({ publisher: "buffer", status: "scheduled", externalId: "e1" })];
     const since = "2026-11-11T10:00:00.000Z"; // 77h antes
@@ -130,11 +164,38 @@ describe("retenção: plano", () => {
     expect(plan).toEqual({ action: "keep", deleteLocal: [], deleteHost: [], reason: "retenção desligada" });
   });
 
-  it("hostMaxDays apaga só a cópia do host vencida", () => {
-    const plan = planRetention({ item: item(), publications: [pub({ status: "queued" })], uploads: [upload({ createdAt: "2026-11-13T10:00:00.000Z" })], config: { ...config, hostMaxDays: 1 }, now });
-    expect(plan.action).toBe("keep");
-    expect(plan.deleteHost).toEqual([{ host: "r2", url: "https://cdn.test/a.png" }]);
-    expect(plan.deleteLocal).toEqual([]);
+  it("hostMaxDays apaga só a cópia do host vencida, depois que o post saiu", () => {
+    const bufferPub = [pub({ publisher: "buffer", status: "published", externalId: "e1" })];
+    const exited = planRetention({
+      item: item(),
+      publications: bufferPub,
+      uploads: [upload({ createdAt: "2026-11-13T10:00:00.000Z" })],
+      config: { ...config, hostMaxDays: 1 },
+      now,
+      buffer: { state: "published", checkedAt: "2026-11-14T14:00:00.000Z" },
+    });
+    expect(exited.action).toBe("wait");
+    expect(exited.deleteHost).toEqual([{ host: "r2", url: "https://cdn.test/a.png" }]);
+    expect(exited.deleteLocal).toEqual([]);
+  });
+
+  it("queued ou failed sem pacote nunca perde a cópia no host por hostMaxDays", () => {
+    const oldUpload = [upload({ createdAt: "2026-11-13T10:00:00.000Z" })];
+    for (const publication of [pub({ status: "queued" as const }), pub({ status: "failed" as const })]) {
+      const plan = planRetention({ item: item(), publications: [publication], uploads: oldUpload, config: { ...config, hostMaxDays: 1 }, now });
+      expect(plan.action).toBe("keep");
+      expect(plan.deleteHost).toEqual([]);
+      expect(plan.deleteLocal).toEqual([]);
+    }
+    const pending = planRetention({
+      item: item(),
+      publications: [pub({ publisher: "buffer", status: "scheduled", externalId: "e1" })],
+      uploads: oldUpload,
+      config: { ...config, hostMaxDays: 1 },
+      now,
+      buffer: { state: "pending" },
+    });
+    expect(pending.deleteHost).toEqual([]);
   });
 });
 

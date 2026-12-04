@@ -126,6 +126,55 @@ describe("job da retenção", () => {
     expect(r.delete).toBe(0);
   });
 
+  it("dry run usa a data de publicação do Buffer (sentAt) sem gravar estado", async () => {
+    const store = newStore();
+    const { item } = addItem(store, "published");
+    store.addPublication({ itemId: item.id, platform: "linkedin", publisher: "buffer", status: "scheduled", externalId: "e20" });
+    const removeLocal = vi.fn();
+    const r = await runRetentionJob({
+      ...base,
+      store,
+      removeLocal,
+      buffer: {
+        statuses: async () => ({
+          statuses: new Map([["e20", "published"]]),
+          publishedAt: new Map([["e20", "2026-11-12T10:00:00.000Z"]]), // 2 dias antes
+          calls: 1,
+          pages: 1,
+          pending: 0,
+        }),
+      },
+    });
+    expect(r.delete).toBe(1);
+    expect(r.wait).toBe(0);
+    expect(removeLocal).not.toHaveBeenCalled();
+    expect(store.kvGet("retention:buffer:state:e20")).toBeUndefined();
+    expect(store.kvGet("retention:buffer:calls:2026-11-14")).toBe("1");
+  });
+
+  it("modo real guarda a data de publicação junto do estado", async () => {
+    const store = newStore();
+    const { item } = addItem(store, "published");
+    store.addPublication({ itemId: item.id, platform: "linkedin", publisher: "buffer", status: "scheduled", externalId: "e21" });
+    await runRetentionJob({
+      ...base,
+      store,
+      config: { ...config, dryRun: false },
+      removeLocal: () => {},
+      buffer: {
+        statuses: async () => ({
+          statuses: new Map([["e21", "published"]]),
+          publishedAt: new Map([["e21", "2026-11-14T13:00:00.000Z"]]),
+          calls: 1,
+          pages: 1,
+          pending: 0,
+        }),
+      },
+    });
+    const saved = JSON.parse(store.kvGet("retention:buffer:state:e21")!) as { publishedAt?: string };
+    expect(saved.publishedAt).toBe("2026-11-14T13:00:00.000Z");
+  });
+
   it("dry run respeita o teto diário contado pelas chamadas reais", async () => {
     const store = newStore();
     const { item } = addItem(store, "approved");

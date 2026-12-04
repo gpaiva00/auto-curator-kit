@@ -69,7 +69,7 @@ const bufferPubs = (pubs: Publication[]): Publication[] => pubs.filter((p) => p.
 
 const terminal = (state: BufferState | undefined): boolean => state === "published" || state === "error" || state === "deleted";
 
-interface StoredState { state: BufferState; checkedAt?: string }
+interface StoredState { state: BufferState; checkedAt?: string; publishedAt?: string }
 
 function readState(store: Store, externalId: string): StoredState | undefined {
   const raw = store.kvGet(stateKey(externalId));
@@ -77,7 +77,7 @@ function readState(store: Store, externalId: string): StoredState | undefined {
   try {
     const o = JSON.parse(raw) as Partial<StoredState>;
     if (!o.state) return undefined;
-    return { state: o.state, ...(o.checkedAt ? { checkedAt: o.checkedAt } : {}) };
+    return { state: o.state, ...(o.checkedAt ? { checkedAt: o.checkedAt } : {}), ...(o.publishedAt ? { publishedAt: o.publishedAt } : {}) };
   } catch {
     return undefined;
   }
@@ -94,7 +94,8 @@ function itemBufferState(pubs: Publication[], stateOf: (externalId: string) => S
   const states = ids.map((id) => stateOf(id) ?? { state: "unknown" as const });
   const pending = states.find((s) => s.state === "pending" || s.state === "unknown");
   if (pending) return pending;
-  return states.sort((a, b) => (Date.parse(b.checkedAt ?? "") || 0) - (Date.parse(a.checkedAt ?? "") || 0))[0];
+  const exitOf = (s: StoredState) => Date.parse(s.publishedAt ?? s.checkedAt ?? "") || 0;
+  return states.sort((a, b) => exitOf(b) - exitOf(a))[0];
 }
 
 /** Uma linha por execução: contagens, modo e custo no Buffer. Sem ids, caminhos, chaves ou conteúdo. */
@@ -197,9 +198,10 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     }
     for (const row of r.results) {
       const state = (row.status as BufferState) ?? "unknown";
-      polled.set(row.externalId, { state, checkedAt });
+      const stored: StoredState = { state, checkedAt, ...(row.publishedAt ? { publishedAt: row.publishedAt } : {}) };
+      polled.set(row.externalId, stored);
       if (!persist) continue;
-      store.kvSet(stateKey(row.externalId), JSON.stringify({ state, checkedAt }));
+      store.kvSet(stateKey(row.externalId), JSON.stringify(stored));
       if (state === "unknown") {
         if (!store.kvGet(sinceKey(row.externalId))) store.kvSet(sinceKey(row.externalId), checkedAt);
       } else {

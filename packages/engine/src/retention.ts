@@ -8,7 +8,7 @@ export interface RetentionInput {
   publications: Publication[];
   uploads: MediaUpload[];
   /** Status atual no Buffer e quando foi consultado. Ausente = não consultado/indisponível. */
-  buffer?: { state: BufferState; checkedAt?: string };
+  buffer?: { state: BufferState; checkedAt?: string; publishedAt?: string };
   config: RetentionConfig;
   now: Date;
   /** Desde quando o status do Buffer está indisponível (para o aviso de 72h). */
@@ -79,15 +79,16 @@ export function planRetention(input: RetentionInput): RetentionPlan {
   }
 
   if (item.status !== "approved" && item.status !== "published") {
-    return { action: "keep", deleteLocal: [], ...keepHost, reason: `item em ${item.status}` };
+    return { action: "keep", deleteLocal: [], deleteHost: [], reason: `item em ${item.status}` };
   }
 
-  // Qualquer publicação pendente segura o item, mesmo quando outra já saiu.
+  // Qualquer publicação pendente segura o item, mesmo quando outra já saiu. A cópia no host
+  // também fica: hostMaxDays só vale depois que o post saiu.
   if (publications.some((p) => p.status === "queued")) {
-    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação queued na fila" };
+    return { action: "keep", deleteLocal: [], deleteHost: [], reason: "publicação queued na fila" };
   }
   if (publications.some((p) => p.status === "failed" && !input.manualSent?.[p.id])) {
-    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação failed sem pacote manual" };
+    return { action: "keep", deleteLocal: [], deleteHost: [], reason: "publicação failed sem pacote manual" };
   }
 
   const bufferPubs = publications.filter((p) => p.publisher !== "manual");
@@ -98,10 +99,11 @@ export function planRetention(input: RetentionInput): RetentionPlan {
   if (bufferPubs.length) {
     const state = input.buffer?.state ?? "unknown";
     if (state === "pending" || state === "unknown") {
-      return { action: "keep", deleteLocal: [], ...keepHost, reason: `Buffer: status ${state}`, ...(notify ? { notify } : {}) };
+      return { action: "keep", deleteLocal: [], deleteHost: [], reason: `Buffer: status ${state}`, ...(notify ? { notify } : {}) };
     }
-    // Saiu do Buffer: 24h a partir da detecção (checkedAt) ou de agora.
-    const exitAt = Date.parse(input.buffer?.checkedAt ?? "") || now.getTime();
+    // Saiu do Buffer: 24h a partir da data de publicação informada pelo Buffer (`sentAt`);
+    // checkedAt (quando vimos a saída) é só fallback, para o dry run calcular a idade certa.
+    const exitAt = Date.parse(input.buffer?.publishedAt ?? "") || Date.parse(input.buffer?.checkedAt ?? "") || now.getTime();
     const deleteAt = new Date(exitAt + DAY);
     if (now.getTime() < deleteAt.getTime()) {
       return { action: "wait", deleteLocal: [], ...keepHost, deleteAt: deleteAt.toISOString(), reason: `Buffer: ${state}; apaga 24h depois` };
@@ -112,11 +114,11 @@ export function planRetention(input: RetentionInput): RetentionPlan {
   // Aprovado sem Buffer (destino manual): 24h depois do último uso.
   // queued segura enquanto está na fila; failed só segura sem o pacote manual enviado.
   if (publications.some((p) => p.status === "queued")) {
-    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação queued na fila" };
+    return { action: "keep", deleteLocal: [], deleteHost: [], reason: "publicação queued na fila" };
   }
   const failed = publications.filter((p) => p.status === "failed");
   if (failed.some((p) => !input.manualSent?.[p.id])) {
-    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação failed sem pacote manual" };
+    return { action: "keep", deleteLocal: [], deleteHost: [], reason: "publicação failed sem pacote manual" };
   }
   const sentAt = failed.map((p) => input.manualSent?.[p.id] ?? "").filter(Boolean);
 
@@ -179,7 +181,7 @@ export interface BufferStatusQuery {
 }
 
 export interface BufferStatusPollResult {
-  results: { itemId: string; externalId: string; status: string }[];
+  results: { itemId: string; externalId: string; status: string; publishedAt?: string }[];
   skipped: number;
   pausedUntil?: string;
   /** Páginas de posts buscadas neste ciclo (lote). */
@@ -196,7 +198,7 @@ export async function pollBufferStatuses(args: {
   /** Lote: uma listagem por organização no ciclo (preferido). `maxCalls` limita as requisições. */
   statuses?: (ids: string[], opts?: { maxCalls?: number; maxPages?: number }) => Promise<BatchStatusResult | Map<string, string>>;
   /** Fallback por id (compatibilidade). */
-  status?: (externalId: string) => Promise<{ status: string } | undefined>;
+  status?: (externalId: string) => Promise<{ status: string; publishedAt?: string } | undefined>;
   queries: BufferStatusQuery[];
   dailyCap: number;
   usedToday?: number;
@@ -219,13 +221,17 @@ export async function pollBufferStatuses(args: {
         maxPages: args.maxPagesPerCycle ?? 3,
       });
       const map = r instanceof Map ? r : r.statuses;
+      const dates = r instanceof Map ? undefined : r.publishedAt;
       const calls = r instanceof Map ? 1 : r.calls;
       const pages = r instanceof Map ? 1 : (r.pages ?? 1);
       const pending = r instanceof Map
         ? args.queries.filter((q) => !map.has(q.externalId)).length
         : (r.pending ?? args.queries.filter((q) => !map.has(q.externalId)).length);
       args.log?.(`retenção: status em ${pages} página(s), ${pending} pendente(s) para o próximo ciclo`);
-      for (const q of args.queries) results.push({ ...q, status: map.get(q.externalId) ?? "unknown" });
+      for (const q of args.queries) {
+        const publishedAt = dates?.get(q.externalId);
+        results.push({ ...q, status: map.get(q.externalId) ?? "unknown", ...(publishedAt ? { publishedAt } : {}) });
+      }
       return { results, skipped: 0, calls, pages, pending };
     } catch (e) {
       const calls = e instanceof PublishError ? (e.opts.calls ?? 1) : 1;
@@ -242,7 +248,7 @@ export async function pollBufferStatuses(args: {
     if (results.length >= room) break;
     try {
       const r = await args.status(q.externalId);
-      results.push({ itemId: q.itemId, externalId: q.externalId, status: r?.status ?? "unknown" });
+      results.push({ itemId: q.itemId, externalId: q.externalId, status: r?.status ?? "unknown", ...(r?.publishedAt ? { publishedAt: r.publishedAt } : {}) });
       skipped--;
     } catch (e) {
       if (e instanceof PublishError && e.opts.retryAfterSec !== undefined && e.opts.retryAfterSec !== null) {

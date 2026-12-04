@@ -463,7 +463,7 @@ describe("BufferPublisher: status e uploads para a retenção", () => {
 });
 
 describe("BufferPublisher: lote de status", () => {
-  function batchNet(pages: { edges: { id: string; status: string }[]; hasNextPage: boolean; endCursor?: string }[]) {
+  function batchNet(pages: { edges: { id: string; status: string; sentAt?: string }[]; hasNextPage: boolean; endCursor?: string }[]) {
     let postsCalls = 0;
     const f = (async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
@@ -482,6 +482,13 @@ describe("BufferPublisher: lote de status", () => {
     expect([...r.statuses.entries()].sort()).toEqual([["a", "published"], ["b", "error"], ["c", "pending"]]);
     expect(r.statuses.has("z")).toBe(false);
     expect(r.calls).toBe(2); // 1 organizações + 1 página
+  });
+
+  it("traz o sentAt do post como publishedAt", async () => {
+    const net = batchNet([{ edges: [{ id: "a", status: "sent", sentAt: "2026-11-12T10:00:00.000Z" }], hasNextPage: false }]);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch: net.f });
+    const r = await pub.statuses(["a"]);
+    expect(r.publishedAt?.get("a")).toBe("2026-11-12T10:00:00.000Z");
   });
 
   it("pagina quando hasNextPage", async () => {

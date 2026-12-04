@@ -37,7 +37,7 @@ mutation CreatePost($input: CreatePostInput!) {
 
 const ORGANIZATIONS = "query { account { organizations { id name } } }";
 /** Estado de um post para a retenção de mídia (mesma consulta do perfil-noticias). */
-const POST_STATUS = "query PostStatus($id: PostId!) { post(input: { id: $id }) { id status } }";
+const POST_STATUS = "query PostStatus($id: PostId!) { post(input: { id: $id }) { id status sentAt } }";
 const CHANNELS = "query($organizationId: OrganizationId!) { channels(input: { organizationId: $organizationId }) { id name service isDisconnected } }";
 
 /** Platform name -> Buffer service name, where they differ. */
@@ -88,7 +88,7 @@ export class BufferPublisher implements Publisher {
   /** Organizações da conta, para o lote de status. */
   private orgsCache?: string[];
   /** Lote recente (mesmo ciclo): evita repetir a listagem. */
-  private batchCache?: { at: number; statuses: Map<string, string> };
+  private batchCache?: { at: number; statuses: Map<string, string>; publishedAt: Map<string, string> };
   /** Cursor por organização para retomar a paginação no próximo ciclo (o que sobrou do teto de páginas). */
   private batchCursors = new Map<string, string>();
   private readonly f: typeof fetch;
@@ -196,11 +196,14 @@ export class BufferPublisher implements Publisher {
     if (!wanted.size) return { statuses: out, calls: 0, pages: 0, pending: 0 };
     if (maxCalls < 1) return { statuses: out, calls: 0, pages: 0, pending: wanted.size, capped: true };
     if (this.batchCache && Date.now() - this.batchCache.at < 60_000) {
+      const dates = new Map<string, string>();
       for (const id of wanted) {
         const st = this.batchCache.statuses.get(id);
         if (st) out.set(id, st);
+        const at = this.batchCache.publishedAt.get(id);
+        if (at) dates.set(id, at);
       }
-      return { statuses: out, calls: 0, pages: 0, pending: missingCount() };
+      return { statuses: out, publishedAt: dates, calls: 0, pages: 0, pending: missingCount() };
     }
     let calls = 0;
     let pages = 0;
@@ -216,6 +219,7 @@ export class BufferPublisher implements Publisher {
         orgs.push(...(await this.organizations()));
       }
       const found = new Map<string, string>();
+      const foundAt = new Map<string, string>();
       outer: for (const orgId of orgs) {
         // Retoma do cursor salvo quando o ciclo anterior parou no teto de páginas.
         let after = this.batchCursors.get(orgId);
@@ -232,14 +236,15 @@ export class BufferPublisher implements Publisher {
           }
           pages++;
           calls++;
-          const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { status: [scheduled, sent, error] }, sort: [{ field: createdAt, direction: desc }] }, first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { id status } } pageInfo { hasNextPage endCursor } } }`;
-          const data = await this.gql<{ posts?: { edges?: { node?: { id?: string; status?: string } }[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } }>(q);
+          const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { status: [scheduled, sent, error] }, sort: [{ field: createdAt, direction: desc }] }, first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { id status sentAt } } pageInfo { hasNextPage endCursor } } }`;
+          const data = await this.gql<{ posts?: { edges?: { node?: { id?: string; status?: string; sentAt?: string } }[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } }>(q);
           for (const e of data.posts?.edges ?? []) {
             const id = e.node?.id;
             if (!id) continue;
             const raw = String(e.node?.status ?? "");
             this.logRawStatus(raw);
             found.set(id, normalizeBufferStatus(raw));
+            if (e.node?.sentAt) foundAt.set(id, e.node.sentAt);
           }
           if (!data.posts?.pageInfo?.hasNextPage) {
             this.batchCursors.delete(orgId);
@@ -256,13 +261,17 @@ export class BufferPublisher implements Publisher {
       const allFound = [...wanted].every((id) => found.has(id));
       // Achou tudo: a próxima varredura recomeça do topo para pegar posts novos.
       if (allFound) this.batchCursors.clear();
-      if (!capped && !pagesCapped) this.batchCache = { at: Date.now(), statuses: found };
+      if (!capped && !pagesCapped) this.batchCache = { at: Date.now(), statuses: found, publishedAt: foundAt };
+      const dates = new Map<string, string>();
       for (const id of wanted) {
         const st = found.get(id);
         if (st) out.set(id, st);
+        const at = foundAt.get(id);
+        if (at) dates.set(id, at);
       }
       return {
         statuses: out,
+        publishedAt: dates,
         calls,
         pages,
         pending: [...wanted].filter((id) => !found.has(id)).length,
@@ -283,12 +292,12 @@ export class BufferPublisher implements Publisher {
   }
 
   /** Estado do post no Buffer, para a retenção. Devolve undefined quando a API não conhece o id. */
-  async status(externalId: string): Promise<{ status: string } | undefined> {
-    const data = await this.gql<{ post?: { id?: string; status?: string } }>(POST_STATUS, { id: externalId });
+  async status(externalId: string): Promise<{ status: string; publishedAt?: string } | undefined> {
+    const data = await this.gql<{ post?: { id?: string; status?: string; sentAt?: string } }>(POST_STATUS, { id: externalId });
     if (!data.post) return undefined;
     const raw = String(data.post.status ?? "");
     this.logRawStatus(raw);
-    return { status: normalizeBufferStatus(raw) };
+    return { status: normalizeBufferStatus(raw), ...(data.post.sentAt ? { publishedAt: data.post.sentAt } : {}) };
   }
 
   private async uploadPath(localPath: string): Promise<string> {

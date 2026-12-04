@@ -114,6 +114,8 @@ export class PublishError extends KitError {
 /** Result of a batch status lookup. `calls` conta requisições HTTP reais: cada página conta 1. */
 export interface BatchStatusResult {
   statuses: Map<string, string>;
+  /** externalId -> data de publicação informada pelo provedor (`sentAt` no Buffer), quando houver. */
+  publishedAt?: Map<string, string>;
   calls: number;
   /** Páginas de posts efetivamente buscadas neste ciclo. */
   pages?: number;
@@ -131,8 +133,8 @@ export interface Publisher {
   publish(req: PublishRequest): Promise<PublishResult>;
   /** Optional: posts scheduled in the provider (for /agenda). */
   listScheduled?(): Promise<{ externalId: string; platform: string; text: string; scheduledAt?: string }[]>;
-  /** Optional: current state of a published/scheduled post, for media retention. */
-  status?(externalId: string): Promise<{ status: string } | undefined>;
+  /** Optional: current state of a published/scheduled post, for media retention. `publishedAt` quando o provedor informa. */
+  status?(externalId: string): Promise<{ status: string; publishedAt?: string } | undefined>;
   /** Optional: batch state (one provider listing per organization), for media retention. */
   statuses?(ids: string[], opts?: { maxCalls?: number; maxPages?: number }): Promise<BatchStatusResult | Map<string, string>>;
 }
