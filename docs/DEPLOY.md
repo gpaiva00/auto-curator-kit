@@ -97,7 +97,7 @@ Comportamento:
 - A porta vem de `BROWSER_CDP_URL` **do ambiente do shell** (o script não lê o `.env` do perfil; se quiser usar essa variável, exporte-a antes), senão de `CHROME_READER_PORT`, senão **9222**. O valor de `BROWSER_CDP_URL` no `.env` do perfil precisa bater com a porta escolhida.
 - O app é `/Applications/Google Chrome.app` (troque com `CHROME_APP`).
 - Se já houver um Chrome com depuração naquela porta, o script não abre outro.
-- No modo com janela, o Chrome sobe com `--no-startup-window`, oculto e sem URL. O motor cria a primeira aba já minimizada via CDP, confere o estado com `Browser.getWindowBounds` e passa janelas maximizadas por `normal` antes de `minimized`, com retry até todas estabilizarem. Não há dependência de Automação nem de Acessibilidade. Se o CDP não garantir a janela minimizada, o motor encerra a instância que abriu e a leitura devolve `NOT_AVAILABLE`.
+- No modo com janela, o Chrome sobe com `--no-startup-window`, oculto e sem URL. O motor cria a primeira aba já minimizada via CDP, confere o estado com `Browser.getWindowBounds` e passa janelas maximizadas por `normal` antes de `minimized`, com retry até todas estabilizarem. Não há dependência de Automação nem de Acessibilidade. Antes de abrir, o motor apaga só os dados de restauração de sessão do perfil (`Default/Sessions` e `Current/Last Session/Tabs`), nunca cookies, Login Data, histórico ou preferências; o login do X continua. Se o CDP não garantir a janela minimizada em duas passadas estáveis, o motor encerra a instância que abriu e a leitura devolve `NOT_AVAILABLE`.
 - No `.env` do perfil: `BROWSER_CDP_URL=http://127.0.0.1:<porta>`.
 
 Primeira vez:

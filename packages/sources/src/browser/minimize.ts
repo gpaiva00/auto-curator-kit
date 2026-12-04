@@ -19,6 +19,8 @@ export interface MinimizeDeps {
   connectCdp?: (url: string) => Promise<Cdp>;
   /** Total budget to settle every window minimized (default 5s). */
   timeoutMs?: number;
+  /** How long to wait between stability passes (default 150ms). */
+  stabilityMs?: number;
   sleepImpl?: (ms: number) => Promise<void>;
 }
 
@@ -66,11 +68,14 @@ export async function minimizeViaCdp(deps: MinimizeDeps): Promise<number> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const sleep = deps.sleepImpl ?? defaultSleep;
   const deadline = Date.now() + (deps.timeoutMs ?? 5000);
+  const stabilityMs = deps.stabilityMs ?? 150;
   const version = await getJson(fetchImpl, new URL("/json/version", deps.cdpUrl));
   const cdp = await (deps.connectCdp ?? connectCdp)(version.webSocketDebuggerUrl);
   try {
     let created = false;
     let last = "sem janela";
+    let previous = "";
+    let stable = 0;
     while (Date.now() < deadline) {
       const { targetInfos } = await cdp.send("Target.getTargets");
       const pages = (targetInfos as { type: string; targetId: string }[]).filter((t) => t.type === "page");
@@ -98,8 +103,15 @@ export async function minimizeViaCdp(deps: MinimizeDeps): Promise<number> {
         try { await minimizeWindow(cdp, windowId, deadline, sleep); }
         catch (e) { pending = true; last = e instanceof Error ? e.message : String(e); }
       }
-      if (!pending) return windows.size;
-      await sleep(100);
+      // Stability window: only return after two consecutive passes with the same set of windows,
+      // all minimized. A window that appears while settling (restore) resets the count.
+      const key = [...windows].sort((a, b) => a - b).join(",");
+      if (pending) stable = 0;
+      else if (key === previous) stable++;
+      else stable = 1;
+      previous = key;
+      if (stable >= 2) return windows.size;
+      await sleep(stabilityMs);
     }
     throw new Error(`as janelas não ficaram minimizadas a tempo (${last})`);
   } finally { cdp.close(); }

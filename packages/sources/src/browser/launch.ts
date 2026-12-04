@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { kitRoot } from "@auto-curator/contracts/kit-root";
@@ -7,6 +8,30 @@ import { ensureHiddenChrome, killDedicatedProfile, type HiddenResult, type Minim
 
 /** The kit's scripts/chrome-reader.sh. */
 export const DEFAULT_READER_SCRIPT = join(kitRoot(), "scripts", "chrome-reader.sh");
+
+/**
+ * Chrome's session-restore data inside the dedicated profile. Removing it prevents old windows
+ * (including fullscreen ones) from reopening. Cookies, Login Data, History, Preferences and
+ * Local State are never touched, so the X login survives.
+ */
+export const SESSION_PATHS = [
+  "Default/Sessions",
+  "Default/Current Session",
+  "Default/Current Tabs",
+  "Default/Last Session",
+  "Default/Last Tabs",
+];
+
+/** Deletes only the session-restore files; returns what was removed, for the log/report. */
+export function cleanProfileSessions(profile: string): string[] {
+  const removed: string[] = [];
+  for (const rel of SESSION_PATHS) {
+    const target = join(profile, rel);
+    if (!fs.existsSync(target)) continue;
+    try { fs.rmSync(target, { recursive: true, force: true }); removed.push(target); } catch { /* in use/permission: launch still verifies the windows */ }
+  }
+  return removed;
+}
 
 export interface LaunchOptions {
   cdpUrl: string;
@@ -23,6 +48,9 @@ export interface LaunchOptions {
   killProfile?: (profile: string) => Promise<void>;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** Delete the profile's session-restore data before opening Chrome (default true). Login and cookies stay. */
+  cleanSession?: boolean;
+  cleanSessions?: (profile: string) => string[];
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -59,6 +87,8 @@ export async function launchDedicatedChrome(o: LaunchOptions): Promise<void> {
 
   const script = o.script ?? DEFAULT_READER_SCRIPT;
   const profile = readerProfile(o);
+  // No restored window can flash or come to front if the session data is gone. Cookies/login stay.
+  if (o.cleanSession !== false) (o.cleanSessions ?? cleanProfileSessions)(profile);
   const deadline = Date.now() + (o.timeoutMs ?? 60_000);
   const env = { ...process.env, BROWSER_CDP_URL: o.cdpUrl, CHROME_READER_PORT: port, CHROME_READER_PROFILE: profile };
 
