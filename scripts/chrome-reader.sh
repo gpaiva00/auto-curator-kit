@@ -72,7 +72,7 @@ if [[ "$MODE" == "headless" ]]; then
   open -n -g -j -a "$CHROME_APP" --args "${ARGS[@]}" about:blank
   echo "Chrome dedicado ($NAME) em modo headless. Perfil: $PROFILE, porta: $PORT."
 else
-  # Sem janela inicial: o motor cria a primeira aba já minimizada via CDP (fallback osascript).
+  # Sem janela inicial: o motor cria a primeira aba já minimizada via CDP; falha do CDP = NOT_AVAILABLE.
   # Nada de URL no argumento: URL abre janela visível antes de qualquer minimização.
   ARGS+=(--no-startup-window)
   open -j -n -g -a "$CHROME_APP" --args "${ARGS[@]}"

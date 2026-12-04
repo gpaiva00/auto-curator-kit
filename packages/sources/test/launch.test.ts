@@ -1,12 +1,13 @@
 // Chrome dedicado sempre oculto: unidade com CDP/exec fakes e integração com Chrome real em perfil e porta temporários.
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { existsSync } from "node:fs";
 import {
-  ensureHiddenChrome, minimizeViaCdp, minimizeViaOsascript, windowStates, killDedicatedProfile,
+  ensureHiddenChrome, minimizeViaCdp, windowStates, killDedicatedProfile,
 } from "../src/browser/minimize.js";
 import { launchDedicatedChrome } from "../src/browser/launch.js";
 
@@ -66,7 +67,7 @@ describe("minimizeViaCdp", () => {
     ]);
   });
 
-  it("createTarget recusado propaga erro (o fluxo cai no osascript)", async () => {
+  it("createTarget recusado propaga erro (o launch falha fechado)", async () => {
     const { connectCdp } = fakeCdp({ createError: "Invalid parameters" });
     await expect(minimizeViaCdp({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp })).rejects.toThrow(/Invalid parameters/);
   });
@@ -82,53 +83,21 @@ describe("minimizeViaCdp", () => {
   });
 });
 
-describe("minimizeViaOsascript", () => {
-  const exec = (answers: { pgrep?: string; osascript?: string }) => async (file: string) => {
-    if (file === "pgrep") return { stdout: answers.pgrep ?? "123\n" };
-    if (file === "osascript") return { stdout: answers.osascript ?? "1\n" };
-    throw new Error("comando inesperado: " + file);
-  };
-
-  it("minimiza e lê AXMinimized de volta", async () => {
-    const calls: string[] = [];
-    const execImpl = async (file: string, args: string[]) => {
-      calls.push(`${file} ${args.join(" ")}`);
-      return { stdout: file === "pgrep" ? "123\n" : "1\n" };
-    };
-    expect(await minimizeViaOsascript({ profile: "/tmp/profile", execFileImpl: execImpl })).toBe(1);
-    expect(calls[0]).toContain("user-data-dir=/tmp/profile");
-    expect(calls[1]).toContain("AXMinimized");
-  });
-
-  it("sem processo do perfil: falha", async () => {
-    await expect(minimizeViaOsascript({ profile: "/tmp/profile", execFileImpl: exec({ pgrep: "" }) })).rejects.toThrow(/nenhum processo/);
-  });
-
-  it("osascript sem janela minimizada: falha", async () => {
-    await expect(minimizeViaOsascript({ profile: "/tmp/profile", execFileImpl: exec({ osascript: "0\n" }) })).rejects.toThrow(/não encontrou janela minimizada/);
-  });
-});
-
 describe("ensureHiddenChrome", () => {
-  it("CDP falhou: usa osascript e informa o caminho", async () => {
-    const r = await ensureHiddenChrome({
-      cdpUrl: "http://127.0.0.1:9999",
-      profile: "/tmp/profile",
-      fetchImpl: (async () => { throw new Error("ECONNREFUSED"); }) as typeof fetch,
-      execFileImpl: async (file) => ({ stdout: file === "pgrep" ? "123\n" : "1\n" }),
-    });
-    expect(r).toEqual({ via: "osascript", windows: 1 });
+  it("CDP garante minimized: devolve via cdp", async () => {
+    const { connectCdp } = fakeCdp({ created: "t1" });
+    const r = await ensureHiddenChrome({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp });
+    expect(r).toEqual({ via: "cdp", windows: 1 });
   });
 
-  it("CDP e osascript falham: NOT_AVAILABLE com os dois motivos", async () => {
+  it("CDP falha: NOT_AVAILABLE com o motivo, sem depender de osascript", async () => {
     const err = await ensureHiddenChrome({
       cdpUrl: "http://127.0.0.1:9999",
-      profile: "/tmp/profile",
       fetchImpl: (async () => { throw new Error("ECONNREFUSED"); }) as typeof fetch,
-      execFileImpl: async () => { throw new Error("sem permissão"); },
     }).catch((e) => e);
     expect(err).toMatchObject({ kind: "NOT_AVAILABLE" });
-    expect(err.message).toMatch(/CDP:.*osascript:/);
+    expect(err.message).toMatch(/via CDP: ECONNREFUSED/);
+    expect(err.message).not.toMatch(/osascript|Automação|Acessibilidade/);
   });
 });
 
@@ -241,6 +210,39 @@ describe.skipIf(process.platform !== "darwin" || !existsSync(CHROME))("Chrome re
     } finally {
       await killDedicatedProfile(profile);
       // Chrome may still be flushing the profile right after SIGTERM: retry instead of failing cleanup.
+      for (let i = 0; i < 30; i++) {
+        try { fs.rmSync(profile, { recursive: true, force: true }); break; }
+        catch { await new Promise((r) => setTimeout(r, 100)); }
+      }
+    }
+  }, 40_000);
+
+  it("CDP não garante minimized: mata a instância, fecha a porta e devolve NOT_AVAILABLE", async () => {
+    const port = await new Promise<number>((resolve, reject) => {
+      const srv = net.createServer();
+      srv.once("error", reject);
+      srv.listen(0, "127.0.0.1", () => { const p = (srv.address() as net.AddressInfo).port; srv.close(() => resolve(p)); });
+    });
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ahr-chrome-fail-"));
+    const name = `test-fail-${process.pid}-${port}`;
+    try {
+      const err = await launchDedicatedChrome({
+        cdpUrl: `http://127.0.0.1:${port}`, name, profile, timeoutMs: 20_000,
+        hidden: async () => { throw new Error("CDP recusou setWindowBounds"); },
+      }).catch((e) => e);
+      expect(err).toMatchObject({ kind: "NOT_AVAILABLE" });
+      expect(err.message).toMatch(/encerrei essa instância/);
+      expect(err.message).not.toMatch(/osascript|Automação|Acessibilidade/);
+
+      let alive = true;
+      for (let i = 0; i < 30; i++) {
+        try { execFileSync("pgrep", ["-f", "--", `--user-data-dir=${profile}`], { stdio: "ignore" }); await new Promise((r) => setTimeout(r, 100)); }
+        catch { alive = false; break; }
+      }
+      expect(alive, "nenhum Chrome órfão do perfil").toBe(false);
+      await expect(fetch(`http://127.0.0.1:${port}/json/version`)).rejects.toThrow();
+    } finally {
+      await killDedicatedProfile(profile);
       for (let i = 0; i < 30; i++) {
         try { fs.rmSync(profile, { recursive: true, force: true }); break; }
         catch { await new Promise((r) => setTimeout(r, 100)); }

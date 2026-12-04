@@ -46,9 +46,9 @@ async function cdpUp(cdpUrl: string, fetchImpl: typeof fetch): Promise<boolean> 
 /**
  * Opens the dedicated Chrome when its debug port is down, hidden and minimized. The script starts it
  * with --no-startup-window (no window to flash); the engine creates the first tab already minimized
- * through CDP and verifies it, with osascript as fallback. If neither can guarantee a minimized
- * window, this process kills the instance it started and throws NOT_AVAILABLE instead of leaving a
- * visible Chrome.
+ * through CDP and verifies it. There is no Automation/Accessibility fallback: if CDP cannot
+ * guarantee a minimized window, this process kills the instance it started and throws
+ * NOT_AVAILABLE instead of leaving a visible Chrome.
  *
  * A port that already answers is never relaunched: the owner may be using that window.
  */
@@ -72,7 +72,7 @@ export async function launchDedicatedChrome(o: LaunchOptions): Promise<void> {
     );
   }
 
-  const deps: MinimizeDeps = { cdpUrl: o.cdpUrl, profile, fetchImpl };
+  const deps: MinimizeDeps = { cdpUrl: o.cdpUrl, fetchImpl };
   try {
     try {
       await (o.hidden ?? ensureHiddenChrome)(deps);

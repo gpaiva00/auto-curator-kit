@@ -1,8 +1,8 @@
 // Launch behavior of the dedicated Chrome: it must never appear in front of the owner.
 // With --no-startup-window there is no window to flash; the engine creates the first tab already
-// minimized through CDP and verifies the window state. If CDP cannot guarantee it, osascript
-// minimizes the dedicated profile's windows (AXMinimized). If neither works, the caller kills the
-// instance instead of leaving a visible window.
+// minimized through CDP and verifies the window state. There is no Automation/Accessibility
+// fallback: if CDP cannot guarantee a minimized window, the caller kills the instance it started
+// and fails closed with NOT_AVAILABLE.
 import { execFile } from "node:child_process";
 import { BrowserError } from "./errors.js";
 
@@ -15,19 +15,18 @@ interface Cdp {
 
 export interface MinimizeDeps {
   cdpUrl: string;
-  /** Dedicated profile path, used by the osascript fallback and to scope pgrep. */
-  profile?: string;
   fetchImpl?: typeof fetch;
   connectCdp?: (url: string) => Promise<Cdp>;
-  execFileImpl?: (file: string, args: string[]) => Promise<{ stdout: string }>;
-  timeoutMs?: number;
-  sleepImpl?: (ms: number) => Promise<void>;
 }
 
 export interface HiddenResult {
-  via: "cdp" | "osascript";
+  via: "cdp";
   windows: number;
 }
+
+export type ExecFileImpl = (file: string, args: string[]) => Promise<{ stdout: string }>;
+
+const defaultExec: ExecFileImpl = (file, args) => new Promise((resolve, reject) => execFile(file, args, { encoding: "utf8" }, (e, stdout) => (e ? reject(e) : resolve({ stdout: String(stdout) }))));
 
 /** Opens the DevTools websocket with a handshake timeout, like the reader's client. */
 export function connectCdp(url: string, timeoutMs = 2500): Promise<Cdp> {
@@ -123,60 +122,21 @@ export async function minimizeViaCdp(deps: MinimizeDeps): Promise<number> {
   } finally { cdp.close(); }
 }
 
-/**
- * Fallback without CDP: minimize the dedicated profile's Chrome windows with System Events and read
- * AXMinimized back. Fails when no window was found or any remains unminimized.
- */
-export async function minimizeViaOsascript(deps: Pick<MinimizeDeps, "profile" | "execFileImpl">): Promise<number> {
-  const { profile } = deps;
-  if (!profile) throw new Error("perfil do Chrome desconhecido para o fallback");
-  const exec = deps.execFileImpl ?? ((file, args) => new Promise((resolve, reject) => execFile(file, args, { encoding: "utf8" }, (e, stdout) => (e ? reject(e) : resolve({ stdout: String(stdout) })))));
-  const pids = (await exec("pgrep", ["-f", `user-data-dir=${profile}`])).stdout
-    .split("\n").map((s) => s.trim()).filter(Boolean).map(Number).filter((pid) => pid !== process.pid);
-  if (!pids.length) throw new Error("nenhum processo Chrome do perfil dedicado encontrado");
-  let minimized = 0;
-  for (const pid of pids) {
-    const script = `tell application "System Events"
-  set n to 0
-  try
-    set procs to every process whose unix id is ${pid}
-    repeat with p in procs
-      repeat with w in windows of p
-        set value of attribute "AXMinimized" of w to true
-        if (value of attribute "AXMinimized" of w) is true then set n to n + 1
-      end repeat
-    end repeat
-  end try
-  return n
-end tell`;
-    try {
-      const n = Number((await exec("osascript", ["-e", script])).stdout.trim());
-      if (Number.isFinite(n)) minimized += n;
-    } catch { /* process without a window or without Automation permission: try the next one */ }
-  }
-  if (!minimized) throw new Error("osascript não encontrou janela minimizada (permissão de Automação?)");
-  return minimized;
-}
-
-/** CDP first, osascript second. Throws a NOT_AVAILABLE error with both reasons when neither can guarantee it. */
+/** CDP only: throws NOT_AVAILABLE with the CDP reason when the window cannot be guaranteed minimized. */
 export async function ensureHiddenChrome(deps: MinimizeDeps): Promise<HiddenResult> {
   try {
     return { via: "cdp", windows: await minimizeViaCdp(deps) };
-  } catch (cdpError) {
-    try {
-      return { via: "osascript", windows: await minimizeViaOsascript(deps) };
-    } catch (osaError) {
-      const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-      throw new BrowserError(`não consegui garantir a janela minimizada do Chrome dedicado. CDP: ${msg(cdpError)}. osascript: ${msg(osaError)}.`, "NOT_AVAILABLE");
-    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new BrowserError(`não consegui garantir a janela minimizada do Chrome dedicado via CDP: ${msg}.`, "NOT_AVAILABLE");
   }
 }
 
 /** Stops a dedicated instance this process just started, so a failure never leaves a visible window.
  * Only matches the exact profile path passed in; the owner's other Chrome profiles are untouched.
  */
-export async function killDedicatedProfile(profile: string | undefined, execFileImpl?: MinimizeDeps["execFileImpl"]): Promise<void> {
+export async function killDedicatedProfile(profile: string | undefined, execFileImpl?: ExecFileImpl): Promise<void> {
   if (!profile) return;
-  const exec = execFileImpl ?? ((file, args) => new Promise((resolve, reject) => execFile(file, args, { encoding: "utf8" }, (e, stdout) => (e ? reject(e) : resolve({ stdout: String(stdout) })))));
+  const exec = execFileImpl ?? defaultExec;
   try { await exec("pkill", ["-f", "--", `--user-data-dir=${profile}`]); } catch { /* already gone */ }
 }
