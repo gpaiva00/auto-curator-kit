@@ -21,7 +21,7 @@ Compatibilidade: os dois campos são opcionais. Perfis sem `firstScanTake` conti
 
 ### Corrigido
 
-- **Chrome de leitura sobe sempre oculto e minimizado.** O modo `window` agora inicia com `--no-startup-window`, sem URL de argumento, e o motor cria a primeira aba minimizada via CDP antes de qualquer navegação e confere `Browser.getWindowBounds`. Não há fallback de Automação/Acessibilidade: sem garantia de janela minimizada, o motor encerra a instância que abriu e a leitura devolve `NOT_AVAILABLE`, em vez de deixar uma janela visível. Porta já aberta e modo `headless` continuam como estavam.
+- **Chrome de leitura sobe sempre oculto e minimizado.** O modo `window` agora inicia com `--no-startup-window`, sem URL de argumento, e o motor cria a primeira aba minimizada via CDP antes de qualquer navegação e confere `Browser.getWindowBounds`; janela maximizada passa por `normal` antes de `minimized` (o macOS ignora `minimized` direto) e todas as janelas são conferidas com retry até estabilizar. Não há fallback de Automação/Acessibilidade: sem garantia de janela minimizada, o motor encerra a instância que abriu e a leitura devolve `NOT_AVAILABLE`, em vez de deixar uma janela visível. Porta já aberta e modo `headless` continuam como estavam.
 
 ## [0.3.0] - 2026-11-20
 

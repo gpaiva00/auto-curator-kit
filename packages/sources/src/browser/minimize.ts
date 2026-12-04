@@ -17,6 +17,92 @@ export interface MinimizeDeps {
   cdpUrl: string;
   fetchImpl?: typeof fetch;
   connectCdp?: (url: string) => Promise<Cdp>;
+  /** Total budget to settle every window minimized (default 5s). */
+  timeoutMs?: number;
+  sleepImpl?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+const windowState = async (cdp: Cdp, windowId: number): Promise<string> => {
+  const { bounds } = await cdp.send("Browser.getWindowBounds", { windowId });
+  return bounds?.windowState ?? "unknown";
+};
+
+/**
+ * Minimizes one window and waits for the state to settle. On macOS a maximized (or fullscreen)
+ * window ignores `windowState: minimized`; it must go through `normal` first. No focus/activate.
+ */
+async function minimizeWindow(cdp: Cdp, windowId: number, deadline: number, sleep: (ms: number) => Promise<void>): Promise<void> {
+  let state = await windowState(cdp, windowId);
+  if (state === "maximized" || state === "fullscreen") {
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
+    while (Date.now() < deadline) {
+      state = await windowState(cdp, windowId);
+      if (state === "normal" || state === "minimized") break;
+      await sleep(50);
+    }
+    await sleep(200); // the window server may still be settling after leaving maximized/fullscreen
+  }
+  // Retry the minimize: on macOS a single call right after `normal` can be dropped.
+  for (let attempt = 0; attempt < 3 && state !== "minimized" && Date.now() < deadline; attempt++) {
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+    for (let i = 0; i < 10 && Date.now() < deadline; i++) {
+      state = await windowState(cdp, windowId);
+      if (state === "minimized") return;
+      await sleep(50);
+    }
+  }
+  if (state !== "minimized") throw new Error(`janela ${windowId} ficou em ${state}`);
+}
+
+/**
+ * Minimizes every window of the dedicated instance and waits until all of them are settled.
+ * Creates the first tab (only when there is no page) already minimized. Windows that appear while
+ * settling (session restore) are picked up on the next pass. Never activates or focuses a window:
+ * there is no bringToFront here.
+ */
+export async function minimizeViaCdp(deps: MinimizeDeps): Promise<number> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const sleep = deps.sleepImpl ?? defaultSleep;
+  const deadline = Date.now() + (deps.timeoutMs ?? 5000);
+  const version = await getJson(fetchImpl, new URL("/json/version", deps.cdpUrl));
+  const cdp = await (deps.connectCdp ?? connectCdp)(version.webSocketDebuggerUrl);
+  try {
+    let created = false;
+    let last = "sem janela";
+    while (Date.now() < deadline) {
+      const { targetInfos } = await cdp.send("Target.getTargets");
+      const pages = (targetInfos as { type: string; targetId: string }[]).filter((t) => t.type === "page");
+      if (!pages.length) {
+        if (!created) {
+          const target = await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "minimized", background: true });
+          if (!target?.targetId) throw new Error("Target.createTarget não devolveu targetId");
+          created = true;
+          continue; // the window may still be settling: enumerate again
+        }
+        last = "nenhuma janela para minimizar";
+        await sleep(100);
+        continue;
+      }
+      const windows = new Set<number>();
+      for (const t of pages) {
+        let windowId: number;
+        try { ({ windowId } = await cdp.send("Browser.getWindowForTarget", { targetId: t.targetId })); }
+        catch { continue; } // target created but window not attached yet: next pass
+        windows.add(windowId);
+      }
+      if (!windows.size) { last = "nenhuma janela para minimizar"; await sleep(100); continue; }
+      let pending = false;
+      for (const windowId of windows) {
+        try { await minimizeWindow(cdp, windowId, deadline, sleep); }
+        catch (e) { pending = true; last = e instanceof Error ? e.message : String(e); }
+      }
+      if (!pending) return windows.size;
+      await sleep(100);
+    }
+    throw new Error(`as janelas não ficaram minimizadas a tempo (${last})`);
+  } finally { cdp.close(); }
 }
 
 export interface HiddenResult {
@@ -85,40 +171,6 @@ export async function windowStates(deps: Pick<MinimizeDeps, "cdpUrl" | "fetchImp
       out.push({ windowId, state: bounds?.windowState ?? "unknown" });
     }
     return out;
-  } finally { cdp.close(); }
-}
-
-/**
- * Creates the first tab (only when there is no page) already minimized and verifies every window.
- * Never activates or focuses a window: there is no bringToFront here.
- */
-export async function minimizeViaCdp(deps: MinimizeDeps): Promise<number> {
-  const fetchImpl = deps.fetchImpl ?? fetch;
-  const version = await getJson(fetchImpl, new URL("/json/version", deps.cdpUrl));
-  const cdp = await (deps.connectCdp ?? connectCdp)(version.webSocketDebuggerUrl);
-  try {
-    const { targetInfos } = await cdp.send("Target.getTargets");
-    const pages = (targetInfos as { type: string; targetId: string }[]).filter((t) => t.type === "page");
-    let createdId: string | null = null;
-    if (!pages.length) {
-      const created = await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "minimized", background: true });
-      createdId = created?.targetId ?? null;
-      if (!createdId) throw new Error("Target.createTarget não devolveu targetId");
-    }
-    const targets = createdId ? [{ targetId: createdId }] : pages;
-    const windows = new Set<number>();
-    for (const t of targets) {
-      const { windowId } = await cdp.send("Browser.getWindowForTarget", { targetId: t.targetId });
-      windows.add(windowId);
-      const { bounds } = await cdp.send("Browser.getWindowBounds", { windowId });
-      if (bounds?.windowState !== "minimized") {
-        await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
-        const after = (await cdp.send("Browser.getWindowBounds", { windowId })).bounds;
-        if (after?.windowState !== "minimized") throw new Error(`janela ${windowId} ficou em ${after?.windowState ?? "estado desconhecido"}`);
-      }
-    }
-    if (!windows.size) throw new Error("nenhuma janela para minimizar");
-    return windows.size;
   } finally { cdp.close(); }
 }
 

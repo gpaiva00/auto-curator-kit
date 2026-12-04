@@ -7,37 +7,66 @@ import os from "node:os";
 import path from "node:path";
 import { existsSync } from "node:fs";
 import {
-  ensureHiddenChrome, minimizeViaCdp, windowStates, killDedicatedProfile,
+  ensureHiddenChrome, minimizeViaCdp, windowStates, killDedicatedProfile, connectCdp,
 } from "../src/browser/minimize.js";
 import { launchDedicatedChrome } from "../src/browser/launch.js";
 
 const CHROME = process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+const freePort = () => new Promise<number>((resolve, reject) => {
+  const srv = net.createServer();
+  srv.once("error", reject);
+  srv.listen(0, "127.0.0.1", () => { const p = (srv.address() as net.AddressInfo).port; srv.close(() => resolve(p)); });
+});
+const cleanupProfile = async (profile: string) => {
+  await killDedicatedProfile(profile);
+  for (let i = 0; i < 40; i++) {
+    try { execFileSync("pgrep", ["-f", "--", `--user-data-dir=${profile}`], { stdio: "ignore" }); await new Promise((r) => setTimeout(r, 100)); }
+    catch { break; }
+  }
+  for (let i = 0; i < 30; i++) {
+    try { fs.rmSync(profile, { recursive: true, force: true }); break; }
+    catch { await new Promise((r) => setTimeout(r, 100)); }
+  }
+};
+const chromeVersion = async (port: number) => (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as { webSocketDebuggerUrl: string };
+
+
 
 type Call = { method: string; params: any };
 const fakeCdp = (opts: {
   targets?: { type: string; targetId: string }[];
   created?: string;
   state?: string;
-  stateAfterSet?: string;
+  ignoreMinimize?: boolean;
   createError?: string;
   windowError?: string;
 } = {}) => {
   const calls: Call[] = [];
+  const targets = [...(opts.targets ?? [])];
   let state = opts.state ?? "minimized";
   const connectCdp = async () => ({
     send: async (method: string, params: any = {}) => {
       calls.push({ method, params });
-      if (method === "Target.getTargets") return { targetInfos: opts.targets ?? [] };
+      if (method === "Target.getTargets") return { targetInfos: targets };
       if (method === "Target.createTarget") {
         if (opts.createError) throw new Error(opts.createError);
-        return { targetId: opts.created ?? "t1" };
+        const id = opts.created ?? "t1";
+        targets.push({ type: "page", targetId: id });
+        state = params.windowState ?? "normal";
+        return { targetId: id };
       }
       if (method === "Browser.getWindowForTarget") {
         if (opts.windowError) throw new Error(opts.windowError);
         return { windowId: 7 };
       }
       if (method === "Browser.getWindowBounds") return { bounds: { windowState: state } };
-      if (method === "Browser.setWindowBounds") { state = opts.stateAfterSet ?? "minimized"; return {}; }
+      if (method === "Browser.setWindowBounds") {
+        const want = params.bounds?.windowState;
+        if (want === "minimized") state = opts.ignoreMinimize ? state : "minimized";
+        else if (want) state = want;
+        return {};
+      }
       return {};
     },
     close: () => {},
@@ -53,14 +82,14 @@ describe("minimizeViaCdp", () => {
     const n = await minimizeViaCdp({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp });
     expect(n).toBe(1);
     expect(calls.map((c) => c.method)).toEqual([
-      "Target.getTargets", "Target.createTarget", "Browser.getWindowForTarget", "Browser.getWindowBounds",
+      "Target.getTargets", "Target.createTarget", "Target.getTargets", "Browser.getWindowForTarget", "Browser.getWindowBounds",
     ]);
     expect(calls[1]!.params).toEqual({ url: "about:blank", newWindow: true, windowState: "minimized", background: true });
     expect(calls.map((c) => c.method)).not.toContain("Page.bringToFront");
   });
 
   it("page existente visível: seta minimized e confere de novo", async () => {
-    const { calls, connectCdp } = fakeCdp({ targets: [{ type: "page", targetId: "p1" }], state: "normal", stateAfterSet: "minimized" });
+    const { calls, connectCdp } = fakeCdp({ targets: [{ type: "page", targetId: "p1" }], state: "normal" });
     expect(await minimizeViaCdp({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp })).toBe(1);
     expect(calls.map((c) => c.method)).toEqual([
       "Target.getTargets", "Browser.getWindowForTarget", "Browser.getWindowBounds", "Browser.setWindowBounds", "Browser.getWindowBounds",
@@ -72,9 +101,16 @@ describe("minimizeViaCdp", () => {
     await expect(minimizeViaCdp({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp })).rejects.toThrow(/Invalid parameters/);
   });
 
+  it("janela maximizada passa por normal antes de minimized (macOS ignora minimized direto)", async () => {
+    const { calls, connectCdp } = fakeCdp({ targets: [{ type: "page", targetId: "p1" }], state: "maximized" });
+    expect(await minimizeViaCdp({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp })).toBe(1);
+    const sets = calls.filter((c) => c.method === "Browser.setWindowBounds").map((c) => c.params.bounds.windowState);
+    expect(sets).toEqual(["normal", "minimized"]);
+  });
+
   it("janela que não fica minimized reprova em vez de aceitar", async () => {
-    const { connectCdp } = fakeCdp({ targets: [{ type: "page", targetId: "p1" }], state: "normal", stateAfterSet: "normal" });
-    await expect(minimizeViaCdp({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp })).rejects.toThrow(/ficou em normal/);
+    const { connectCdp } = fakeCdp({ targets: [{ type: "page", targetId: "p1" }], state: "maximized", ignoreMinimize: true });
+    await expect(minimizeViaCdp({ cdpUrl: "http://127.0.0.1:9999", fetchImpl: fetchOk(), connectCdp, timeoutMs: 100, sleepImpl: async () => {} })).rejects.toThrow(/ficou em normal|não ficaram minimizadas/);
   });
 
   it("windowStates devolve o estado real de cada janela", async () => {
@@ -249,4 +285,51 @@ describe.skipIf(process.platform !== "darwin" || !existsSync(CHROME))("Chrome re
       }
     }
   }, 40_000);
+
+  it("janela maximizada é normalizada e minimizada (caso do perfil real)", async () => {
+    const port = await freePort();
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ahr-chrome-max-"));
+    const name = `test-max-${process.pid}-${port}`;
+    try {
+      await launchDedicatedChrome({ cdpUrl: `http://127.0.0.1:${port}`, name, profile, timeoutMs: 20_000 });
+      const v = await chromeVersion(port);
+      const cdp = await connectCdp(v.webSocketDebuggerUrl);
+      await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "maximized", background: true });
+      cdp.close();
+      const before = await windowStates({ cdpUrl: `http://127.0.0.1:${port}` });
+      expect(before.some((s) => s.state === "maximized")).toBe(true);
+      await ensureHiddenChrome({ cdpUrl: `http://127.0.0.1:${port}`, timeoutMs: 10_000 });
+      const after = await windowStates({ cdpUrl: `http://127.0.0.1:${port}` });
+      expect(after.length).toBeGreaterThan(1);
+      expect(after.every((s) => s.state === "minimized")).toBe(true);
+    } finally { await cleanupProfile(profile); }
+  }, 40_000);
+
+  it("perfil com sessão anterior e janela maximizada reabre com todas minimizadas", async () => {
+    const port1 = await freePort();
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ahr-chrome-session-"));
+    const name = `test-session-${process.pid}-${port1}`;
+    try {
+      await launchDedicatedChrome({ cdpUrl: `http://127.0.0.1:${port1}`, name, profile, timeoutMs: 20_000 });
+      const v = await chromeVersion(port1);
+      const cdp = await connectCdp(v.webSocketDebuggerUrl);
+      for (let i = 0; i < 2; i++) await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, windowState: "maximized", background: true });
+      cdp.close();
+      const prefFile = path.join(profile, "Default", "Preferences");
+      for (let i = 0; i < 100 && !fs.existsSync(prefFile); i++) await new Promise((r) => setTimeout(r, 150));
+      if (fs.existsSync(prefFile)) {
+        const pref = JSON.parse(fs.readFileSync(prefFile, "utf8"));
+        pref.session = { ...(pref.session || {}), restore_on_startup: 4 }; // continue where you left off
+        fs.writeFileSync(prefFile, JSON.stringify(pref));
+      } // profile is already dirty from the crash; the pref just makes restore explicit when Chrome wrote it
+      execFileSync("pkill", ["-9", "-f", "--", `--user-data-dir=${profile}`]); // crash: session state stays
+      for (let i = 0; i < 40; i++) { try { execFileSync("pgrep", ["-f", "--", `--user-data-dir=${profile}`], { stdio: "ignore" }); await new Promise((r) => setTimeout(r, 100)); } catch { break; } }
+
+      const port2 = await freePort();
+      await launchDedicatedChrome({ cdpUrl: `http://127.0.0.1:${port2}`, name, profile, timeoutMs: 20_000 });
+      const after = await windowStates({ cdpUrl: `http://127.0.0.1:${port2}` });
+      expect(after.length).toBeGreaterThan(0);
+      expect(after.every((s) => s.state === "minimized")).toBe(true);
+    } finally { await cleanupProfile(profile); }
+  }, 60_000);
 });
