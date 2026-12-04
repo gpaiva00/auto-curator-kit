@@ -205,6 +205,23 @@ describe("job da retenção", () => {
     expect(r.localBlocked).toBe(1);
   });
 
+  it("caminho local bloqueado também mantém a cópia no host", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "ret-fora-host-"));
+    const outside = join(outsideDir, "fora.png");
+    writeFileSync(outside, "x");
+    const store = newStore();
+    const { item } = addItem(store, "rejected", { outside });
+    store.recordMediaUpload({ itemId: item.id, localPath: outside, url: "https://cdn.test/fora.png", host: "r2", createdAt: now.toISOString() });
+    const remove = vi.fn(async () => {});
+    const host: MediaHost = { name: "r2", supports: () => true, upload: async () => "https://cdn.test/fora.png", remove };
+    const r = await runRetentionJob({ ...base, store, config: { ...config, dryRun: false }, hosts: { r2: host } });
+    expect(remove).not.toHaveBeenCalled();
+    expect(r.localDeleted).toBe(0);
+    expect(r.localBlocked).toBe(1);
+    expect(r.hostDeleted).toBe(0);
+    expect(r.hostBlocked).toBe(1);
+  });
+
   it("status pending no Buffer mantém a mídia", async () => {
     const store = newStore();
     const { item } = addItem(store, "approved");

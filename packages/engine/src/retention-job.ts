@@ -49,6 +49,8 @@ export interface RetentionJobResult {
   /** Arquivos do plano fora de dataDir/media/<item.id>: não foram apagados. */
   localBlocked: number;
   hostDeleted: number;
+  /** Cópias de host mantidas porque o plano local do item tinha caminho bloqueado. */
+  hostBlocked: number;
   hostSkipped: number;
   summary: string;
 }
@@ -101,7 +103,8 @@ function summarize(r: Omit<RetentionJobResult, "summary">): string {
   if (r.mode === "off") return `retenção: ${mode} (retention.enabled=false); nada planejado, nada apagado`;
   const files = `arquivos ${r.localFiles + r.hostFiles} (local ${r.localFiles}, host ${r.hostFiles})`;
   const blocked = r.localBlocked ? `, ${r.localBlocked} fora da pasta` : "";
-  const applied = r.mode === "apply" ? ` | apagados ${r.localDeleted} local, ${r.localAbsent} já ausentes${blocked}, ${r.hostDeleted} host, ${r.hostSkipped} host sem remove` : "";
+  const hostBlocked = r.hostBlocked ? `, ${r.hostBlocked} host mantidos por segurança` : "";
+  const applied = r.mode === "apply" ? ` | apagados ${r.localDeleted} local, ${r.localAbsent} já ausentes${blocked}, ${r.hostDeleted} host, ${r.hostSkipped} host sem remove${hostBlocked}` : "";
   const paused = r.pausedUntil ? ` | Buffer em espera até ${r.pausedUntil}` : "";
   return `retenção: ${mode} | itens ${r.items}: ${r.delete} delete, ${r.wait} wait, ${r.keep} keep | ${files} | Buffer: ${r.bufferPages} página(s), ${r.bufferPending} pendente(s)${applied}${paused}`;
 }
@@ -128,6 +131,7 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     localAbsent: 0,
     localBlocked: 0,
     hostDeleted: 0,
+    hostBlocked: 0,
     hostSkipped: 0,
   } as Omit<RetentionJobResult, "summary">;
 
@@ -268,15 +272,19 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
 
   let absent = 0;
   let blocked = 0;
-  const guard = (itemId: string, p: string): string | undefined => {
+  let hostBlocked = 0;
+  const insideRoot = (itemId: string, p: string): boolean => {
     const root = resolve(d.dataDir, "media", itemId);
     const full = resolve(p);
-    if (full !== root && !full.startsWith(root + sep)) {
+    return full === root || full.startsWith(root + sep);
+  };
+  const guard = (itemId: string, p: string): string | undefined => {
+    if (!insideRoot(itemId, p)) {
       blocked++;
       d.logger.warn("retenção: arquivo fora de data/media; não apago");
       return undefined;
     }
-    return full;
+    return resolve(p);
   };
   const removeLocalFor = (itemId: string) =>
     d.removeLocal ??
@@ -294,7 +302,13 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
   for (const { plan, itemId } of plans) {
     const before = absent;
     const beforeBlocked = blocked;
-    const r = await applyRetention(plan, { hosts: d.hosts ?? {}, removeLocal: removeLocalFor(itemId) });
+    // Plano local inconsistente não apaga nada no host: mantém a cópia por segurança.
+    const localBlocked = plan.deleteLocal.some((p) => !insideRoot(itemId, p));
+    if (localBlocked && plan.deleteHost.length) {
+      hostBlocked += plan.deleteHost.length;
+      d.logger.info("retenção: cópia do host mantida; caminho local fora de data/media");
+    }
+    const r = await applyRetention({ ...plan, deleteHost: localBlocked ? [] : plan.deleteHost }, { hosts: d.hosts ?? {}, removeLocal: removeLocalFor(itemId) });
     // applyRetention conta toda chamada que não lança; ausente e bloqueado não foram apagados.
     const notDeleted = absent - before + (blocked - beforeBlocked);
     base.localDeleted += r.localDeleted - notDeleted;
@@ -303,6 +317,7 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     base.hostDeleted += r.hostDeleted;
     base.hostSkipped += r.hostSkipped;
   }
+  base.hostBlocked = hostBlocked;
   const summary = summarize({ ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending });
   d.logger.info(summary);
   return { ...base, bufferCalls: calls, bufferPages: pages, bufferPending: pending, summary };
