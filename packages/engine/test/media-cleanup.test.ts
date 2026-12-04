@@ -101,6 +101,26 @@ describe("limpeza de mídia antiga do item", () => {
     expect(existsSync(join(dir, "old.png"))).toBe(false);
   });
 
+  it("arquivo que não é mídia fica intacto na pasta do item", async () => {
+    const { dataDir, store } = setup();
+    const { item, dir } = addItem(store, dataDir, ["old.png"], "t:7");
+    const json = join(dir, "meta.json");
+    writeFileSync(json, "{}");
+    const d = deps(dataDir, store, new FixedPreparer([{ name: "novo.png", type: "image" }]));
+    await prepareOne(d, item);
+    expect(existsSync(json)).toBe(true);
+    expect(existsSync(join(dir, "old.png"))).toBe(false);
+  });
+
+  it("preparo vazio sem erro não apaga a mídia antiga", async () => {
+    const { dataDir, store } = setup();
+    const { item, dir } = addItem(store, dataDir, ["old.png"], "t:8");
+    const d = deps(dataDir, store, new FixedPreparer([]));
+    const out = await prepareOne(d, item);
+    expect(out.prepared).toEqual([]);
+    expect(existsSync(join(dir, "old.png"))).toBe(true);
+  });
+
   it("item que troca imagem por vídeo limpa os PNGs antigos", async () => {
     const { dataDir, store } = setup();
     const { item, dir } = addItem(store, dataDir, ["a.png", "b.png"], "t:6");

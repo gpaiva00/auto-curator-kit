@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, unlinkSync } from "node:fs";
-import { join, sep } from "node:path";
+import { extname, join, sep } from "node:path";
 import { STATUSES, errMsg, type Logger } from "@auto-curator/contracts";
 import type { Store } from "./store.js";
 import { canonicalPath } from "./retention-job.js";
@@ -10,6 +10,10 @@ export interface CleanupResult {
 }
 
 const inside = (root: string, full: string): boolean => full === root || full.startsWith(root + sep);
+
+/** Extensões de mídia que o kit prepara ou copia (imagem e vídeo). Outros arquivos ficam intactos. */
+const MEDIA_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm", ".m4v"]);
+const isMediaFile = (name: string): boolean => MEDIA_EXT.has(extname(name).toLowerCase());
 
 function filesUnder(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -46,6 +50,10 @@ export function cleanupOldMedia(opts: { store: Store; itemId: string; dataDir: s
     }
 
     for (const arquivo of arquivos) {
+      if (!isMediaFile(arquivo)) {
+        kept++;
+        continue;
+      }
       const real = canonicalPath(arquivo);
       if (!inside(root, real)) {
         kept++;
