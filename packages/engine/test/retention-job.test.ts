@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, existsSync, symlinkSync } from "node:fs";
+import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -252,6 +253,31 @@ describe("job da retenção", () => {
     expect(logger.warn.mock.calls.some(([m]) => String(m).includes("fora de data/media"))).toBe(true);
     expect(r.localDeleted).toBe(0);
     expect(r.localBlocked).toBe(1);
+  });
+
+  it("symlink apontando para dentro da raiz conta como dentro", async () => {
+    const store = newStore();
+    const { item, file } = addItem(store, "rejected");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "x");
+    const link = join(mkdtempSync(join(tmpdir(), "ret-link-")), "media");
+    symlinkSync(dirname(file), link);
+    store.setPrepared(item.id, [{ type: "image", localPath: join(link, "a.png"), thirdParty: false }]);
+    const r = await runRetentionJob({ ...base, store, config: { ...config, dryRun: false } });
+    expect(r.localDeleted).toBe(1);
+    expect(r.localBlocked).toBe(0);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("caminho inexistente fora da raiz fica bloqueado", async () => {
+    const outside = join(mkdtempSync(join(tmpdir(), "ret-nope-")), "sumiu.png");
+    const store = newStore();
+    addItem(store, "rejected", { outside });
+    const logger = { info: vi.fn(), warn: vi.fn(), debug() {}, error() {} };
+    const r = await runRetentionJob({ ...base, store, config: { ...config, dryRun: false }, logger });
+    expect(r.localBlocked).toBe(1);
+    expect(r.localAbsent).toBe(0);
+    expect(logger.warn.mock.calls.some(([m]) => String(m).includes("fora de data/media"))).toBe(true);
   });
 
   it("caminho local bloqueado também mantém a cópia no host", async () => {

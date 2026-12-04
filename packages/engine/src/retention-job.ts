@@ -1,5 +1,5 @@
-import { existsSync, unlinkSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { existsSync, realpathSync, unlinkSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { MediaHost, Notifier, Publication, Publisher } from "@auto-curator/contracts";
 import type { RetentionConfig } from "@auto-curator/contracts";
 import { applyRetention, planRetention, pollBufferStatuses, type BufferState, type RetentionPlan } from "./retention.js";
@@ -68,6 +68,21 @@ const localFilesOf = (item: { prepared: { localPath: string }[]; media: { localP
 const bufferPubs = (pubs: Publication[]): Publication[] => pubs.filter((p) => p.publisher !== "manual" && p.externalId);
 
 const terminal = (state: BufferState | undefined): boolean => state === "published" || state === "error" || state === "deleted";
+
+/**
+ * Caminho real para comparar raiz e arquivo. Resolve symlinks nos dois lados; para caminho que
+ * ainda não existe, canonicaliza o ancestral mais próximo e recompõe o restante, sem inventar.
+ */
+export function canonicalPath(p: string): string {
+  const full = resolve(p);
+  try {
+    return realpathSync(full);
+  } catch {
+    const parent = dirname(full);
+    if (parent === full) return full;
+    return join(canonicalPath(parent), basename(full));
+  }
+}
 
 interface StoredState { state: BufferState; checkedAt?: string; publishedAt?: string }
 
@@ -276,8 +291,8 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
   let blocked = 0;
   let hostBlocked = 0;
   const insideRoot = (itemId: string, p: string): boolean => {
-    const root = resolve(d.dataDir, "media", itemId);
-    const full = resolve(p);
+    const root = canonicalPath(resolve(d.dataDir, "media", itemId));
+    const full = canonicalPath(p);
     return full === root || full.startsWith(root + sep);
   };
   const guard = (itemId: string, p: string): string | undefined => {
