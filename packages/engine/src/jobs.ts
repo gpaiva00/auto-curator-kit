@@ -27,6 +27,7 @@ import { BudgetExceededError, LlmOutputError, unwrapArray } from "./llm.js";
 import { budgetGate, enforceEditorial, matchBlocked, queueGate, withNotes, type VetoRules } from "./policy.js";
 import type { Store } from "./store.js";
 import { sha256 as sha } from "./util.js";
+import { cleanupOldMedia } from "./media-cleanup.js";
 
 export interface JobDeps {
   bundle: ProfileBundle;
@@ -421,6 +422,13 @@ export async function prepareOne(d: JobDeps, item: Item): Promise<Item> {
   const raw = await d.preparer.prepare(item, item.draft, { profile: d.bundle.profile, profileDir: d.bundle.profileDir, outDir, logger: d.logger });
   const prepared = await dedupePreparedMedia(raw, d.logger);
   d.store.setPrepared(item.id, prepared);
+  if (!prepared.length) {
+    // Preparo vazio sem erro: mantém a mídia antiga em vez de deixar o item sem nada.
+    d.logger.info(`preparo de mídia: item ${item.id} sem mídia nova; mantendo a mídia antiga`);
+  } else {
+    // O item já aponta para a mídia nova: só agora os restos antigos do mesmo item podem sair.
+    cleanupOldMedia({ store: d.store, itemId: item.id, dataDir: d.bundle.dataDir, logger: d.logger });
+  }
   if (item.status === "curated") d.store.transition(item.id, "ready", `mídia pronta (${prepared.length})`);
   return d.store.get(item.id)!;
 }
