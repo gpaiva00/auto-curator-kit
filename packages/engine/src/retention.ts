@@ -82,6 +82,14 @@ export function planRetention(input: RetentionInput): RetentionPlan {
     return { action: "keep", deleteLocal: [], ...keepHost, reason: `item em ${item.status}` };
   }
 
+  // Qualquer publicação pendente segura o item, mesmo quando outra já saiu.
+  if (publications.some((p) => p.status === "queued")) {
+    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação queued na fila" };
+  }
+  if (publications.some((p) => p.status === "failed" && !input.manualSent?.[p.id])) {
+    return { action: "keep", deleteLocal: [], ...keepHost, reason: "publicação failed sem pacote manual" };
+  }
+
   const bufferPubs = publications.filter((p) => p.publisher !== "manual");
   const unknownSinceMs = input.unknownSince ? Date.parse(input.unknownSince) : NaN;
   const unknown72h = Number.isFinite(unknownSinceMs) && now.getTime() - unknownSinceMs > 72 * HOUR;

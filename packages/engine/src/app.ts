@@ -164,6 +164,7 @@ export class App implements BotActions {
         now: this.clock.now(),
         logger: this.log,
         timezone: this.bundle.profile.timezone,
+        dataDir: this.bundle.dataDir,
         ...(this.d.publishers.buffer ? { buffer: this.d.publishers.buffer } : {}),
         ...(this.d.hosts ? { hosts: this.d.hosts } : {}),
         ...(this.d.notifier ? { notifier: this.d.notifier } : {}),

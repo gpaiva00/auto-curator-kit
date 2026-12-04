@@ -1,4 +1,5 @@
 import { existsSync, unlinkSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import type { MediaHost, Notifier, Publication, Publisher } from "@auto-curator/contracts";
 import type { RetentionConfig } from "@auto-curator/contracts";
 import { applyRetention, planRetention, pollBufferStatuses, type BufferState, type RetentionPlan } from "./retention.js";
@@ -15,6 +16,8 @@ export interface RetentionJobDeps {
   logger: Logger;
   /** Fuso do perfil, para a chave do teto diário. */
   timezone?: string;
+  /** Raiz dos dados: a remoção local só apaga dentro de dataDir/media/<item.id>. */
+  dataDir: string;
   /** Publicador do Buffer; sem ele, nenhuma consulta de status roda. */
   buffer?: Pick<Publisher, "statuses" | "status">;
   /** Hosts de mídia por nome (`r2`, `imgbb`). Só remove onde `remove` existe. */
@@ -43,6 +46,8 @@ export interface RetentionJobResult {
   localDeleted: number;
   /** Arquivos do plano que já não existiam no disco (não contam como apagados). */
   localAbsent: number;
+  /** Arquivos do plano fora de dataDir/media/<item.id>: não foram apagados. */
+  localBlocked: number;
   hostDeleted: number;
   hostSkipped: number;
   summary: string;
@@ -76,12 +81,18 @@ function readState(store: Store, externalId: string): StoredState | undefined {
   }
 }
 
-/** Estado do item: o pior entre as publicações com Buffer (pending/unknown seguram o plano). */
+/**
+ * Estado do item: o pior entre as publicações com Buffer. Publicação sem estado conhecido (nunca
+ * consultada, teto atingido ou fallback por id sem resposta) vale unknown e segura o plano. Sem
+ * pendência, o prazo de 24h conta da saída mais recente (maior checkedAt).
+ */
 function itemBufferState(pubs: Publication[], stateOf: (externalId: string) => StoredState | undefined): StoredState | undefined {
-  const states = bufferPubs(pubs).map((p) => stateOf(p.externalId!)).filter(Boolean) as StoredState[];
-  if (!states.length) return undefined;
+  const ids = bufferPubs(pubs).map((p) => p.externalId!);
+  if (!ids.length) return undefined;
+  const states = ids.map((id) => stateOf(id) ?? { state: "unknown" as const });
   const pending = states.find((s) => s.state === "pending" || s.state === "unknown");
-  return pending ?? states[0];
+  if (pending) return pending;
+  return states.sort((a, b) => (Date.parse(b.checkedAt ?? "") || 0) - (Date.parse(a.checkedAt ?? "") || 0))[0];
 }
 
 /** Uma linha por execução: contagens, modo e custo no Buffer. Sem ids, caminhos, chaves ou conteúdo. */
@@ -89,7 +100,8 @@ function summarize(r: Omit<RetentionJobResult, "summary">): string {
   const mode = r.mode === "off" ? "desligada" : r.mode === "dry-run" ? "modo dry run (nada apagado)" : "modo real";
   if (r.mode === "off") return `retenção: ${mode} (retention.enabled=false); nada planejado, nada apagado`;
   const files = `arquivos ${r.localFiles + r.hostFiles} (local ${r.localFiles}, host ${r.hostFiles})`;
-  const applied = r.mode === "apply" ? ` | apagados ${r.localDeleted} local, ${r.localAbsent} já ausentes, ${r.hostDeleted} host, ${r.hostSkipped} host sem remove` : "";
+  const blocked = r.localBlocked ? `, ${r.localBlocked} fora da pasta` : "";
+  const applied = r.mode === "apply" ? ` | apagados ${r.localDeleted} local, ${r.localAbsent} já ausentes${blocked}, ${r.hostDeleted} host, ${r.hostSkipped} host sem remove` : "";
   const paused = r.pausedUntil ? ` | Buffer em espera até ${r.pausedUntil}` : "";
   return `retenção: ${mode} | itens ${r.items}: ${r.delete} delete, ${r.wait} wait, ${r.keep} keep | ${files} | Buffer: ${r.bufferPages} página(s), ${r.bufferPending} pendente(s)${applied}${paused}`;
 }
@@ -114,6 +126,7 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
     bufferPending: 0,
     localDeleted: 0,
     localAbsent: 0,
+    localBlocked: 0,
     hostDeleted: 0,
     hostSkipped: 0,
   } as Omit<RetentionJobResult, "summary">;
@@ -134,7 +147,7 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
   if (pausedUntil && !config.dryRun) store.kvDel(PAUSED_KEY);
 
   const items = store.listAll([...STATUSES_FOR_RETENTION]);
-  const plans: { plan: RetentionPlan }[] = [];
+  const plans: { plan: RetentionPlan; itemId: string }[] = [];
 
   // Só consulta o Buffer para publicações ainda sem estado terminal e de itens com arquivo local/cópia.
   const queries = new Map<string, string>();
@@ -225,7 +238,7 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
       ...(externalId && store.kvGet(notifiedKey(externalId)) ? { unknownNotifiedAt: store.kvGet(notifiedKey(externalId)) } : {}),
       manualSent,
     });
-    plans.push({ plan });
+    plans.push({ plan, itemId: item.id });
 
     // Aviso de 72h sem status: uma vez por episódio. Dry run não notifica.
     if (!config.dryRun && plan.notify && d.notifier && externalId) {
@@ -254,24 +267,39 @@ export async function runRetentionJob(d: RetentionJobDeps): Promise<RetentionJob
   }
 
   let absent = 0;
-  const removeLocal =
+  let blocked = 0;
+  const guard = (itemId: string, p: string): string | undefined => {
+    const root = resolve(d.dataDir, "media", itemId);
+    const full = resolve(p);
+    if (full !== root && !full.startsWith(root + sep)) {
+      blocked++;
+      d.logger.warn("retenção: arquivo fora de data/media; não apago");
+      return undefined;
+    }
+    return full;
+  };
+  const removeLocalFor = (itemId: string) =>
     d.removeLocal ??
     ((p: string) => {
+      const full = guard(itemId, p);
+      if (!full) return;
       // Já sumiu em um ciclo anterior: não é erro, só registra uma vez por arquivo planejado.
-      if (!existsSync(p)) {
+      if (!existsSync(full)) {
         absent++;
         d.logger.info("retenção: arquivo local já ausente; nada a apagar");
         return;
       }
-      unlinkSync(p);
+      unlinkSync(full);
     });
-  for (const { plan } of plans) {
+  for (const { plan, itemId } of plans) {
     const before = absent;
-    const r = await applyRetention(plan, { hosts: d.hosts ?? {}, removeLocal });
-    // applyRetention conta toda chamada que não lança; o ausente não foi apagado de fato.
-    const missing = absent - before;
-    base.localDeleted += r.localDeleted - missing;
-    base.localAbsent += missing;
+    const beforeBlocked = blocked;
+    const r = await applyRetention(plan, { hosts: d.hosts ?? {}, removeLocal: removeLocalFor(itemId) });
+    // applyRetention conta toda chamada que não lança; ausente e bloqueado não foram apagados.
+    const notDeleted = absent - before + (blocked - beforeBlocked);
+    base.localDeleted += r.localDeleted - notDeleted;
+    base.localAbsent += absent - before;
+    base.localBlocked += blocked - beforeBlocked;
     base.hostDeleted += r.hostDeleted;
     base.hostSkipped += r.hostSkipped;
   }
