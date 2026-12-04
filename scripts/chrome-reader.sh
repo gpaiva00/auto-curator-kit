@@ -5,7 +5,7 @@
 #
 # Uso:
 #   scripts/chrome-reader.sh [nome] [window|headless|stop]
-#   scripts/chrome-reader.sh                  # perfil "default", com janela, porta 9222
+#   scripts/chrome-reader.sh                  # perfil "default", oculto e minimizado, porta 9222
 #   scripts/chrome-reader.sh astronomia       # perfil separado por projeto: ~/.auto-curator/chrome-astronomia
 #   scripts/chrome-reader.sh astronomia headless
 #   scripts/chrome-reader.sh astronomia stop  # encerra o Chrome desse perfil
@@ -23,6 +23,7 @@
 # Segurança: a porta de depuração dá controle total do navegador. Ela escuta só em 127.0.0.1.
 #
 # 1ª vez: faça login manualmente na conta de LEITURA e resolva qualquer confirmação de idade ou desafio.
+# A janela sobe minimizada em segundo plano; restaure quando precisar entrar ou resolver um desafio.
 # Depois deixe o Chrome aberto. Fechar o Chrome desliga o leitor; o resto do pipeline segue funcionando.
 set -euo pipefail
 
@@ -71,9 +72,11 @@ if [[ "$MODE" == "headless" ]]; then
   open -n -g -j -a "$CHROME_APP" --args "${ARGS[@]}" about:blank
   echo "Chrome dedicado ($NAME) em modo headless. Perfil: $PROFILE, porta: $PORT."
 else
-  # Com janela (abre em segundo plano, sem roubar o foco): você vê e resolve login, idade e desafios na hora.
-  open -n -g -j -a "$CHROME_APP" --args "${ARGS[@]}" "https://x.com/home" "https://www.instagram.com/"
-  echo "Chrome dedicado ($NAME) aberto com janela, em segundo plano. Perfil: $PROFILE, porta: $PORT."
-  echo "Entre no X e no Instagram com a conta SECUNDÁRIA de leitura (nunca a sua conta principal)."
+  # Sem janela inicial: o motor cria a primeira aba já minimizada via CDP; falha do CDP = NOT_AVAILABLE.
+  # Nada de URL no argumento: URL abre janela visível antes de qualquer minimização.
+  ARGS+=(--no-startup-window)
+  open -j -n -g -a "$CHROME_APP" --args "${ARGS[@]}"
+  echo "Chrome dedicado ($NAME) iniciado oculto (perfil: $PROFILE, porta: $PORT). O kit cria a primeira aba minimizada na leitura."
+  echo "Rode o kit uma vez para a aba minimizada existir; restaure-a para entrar com a conta SECUNDÁRIA."
 fi
 echo "No .env do perfil: BROWSER_CDP_URL=http://127.0.0.1:${PORT}"
