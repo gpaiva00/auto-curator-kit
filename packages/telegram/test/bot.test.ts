@@ -108,6 +108,30 @@ describe("commands and aliases", () => {
     expect(t.sent().some((s) => s.includes("reinício"))).toBe(true);
   });
 
+  it("/pauta e /assunto: ack, sucesso, poucas fontes, falha, desligada e uso", async () => {
+    const t = setup();
+    await t.text("/pauta Muse");
+    expect(t.sent()[0]).toBe("🔎 Montando a pauta de “Muse” com fontes dos últimos 7 dias…");
+    expect(t.sent().at(-1)).toBe("✅ Pauta de “Muse” criada com 4 fonte(s). Vou curar e aviso quando o card estiver pronto.");
+    expect(t.actions.log).toContain("pauta:Muse");
+    expect(t.actions.log).toContain("runPipeline");
+
+    await t.text("/assunto Muse");
+    expect(t.actions.log).toContain("pauta:Muse");
+
+    await t.text("/pauta pouco");
+    expect(t.sent().at(-1)).toBe("❌ Achei menos de 2 fontes com trecho útil sobre “pouco”. Mande um link de referência ou um assunto mais específico.");
+
+    await t.text("/pauta falha");
+    expect(t.sent().at(-1)).toBe("❌ Não deu para montar a pauta: sem rede. Tente de novo ou mande um link com /add.");
+
+    await t.text("/pauta desligada");
+    expect(t.sent().at(-1)).toBe("⚠️ A pauta por assunto está desligada neste perfil. Peça ao dono para ligar research.enabled ou use /add.");
+
+    await t.text("/pauta");
+    expect(t.sent().at(-1)).toBe("ℹ️ Uso: /pauta <assunto> — ex.: /pauta Muse");
+  });
+
   it("/add, bare URL triggers add, errors and usage", async () => {
     const t = setup();
     await t.text("/add https://x.com/a/status/1 comentário");

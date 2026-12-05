@@ -158,6 +158,19 @@ export const PipelineConfig = z.object({
 }).strict();
 export type PipelineConfig = z.infer<typeof PipelineConfig>;
 
+const ResearchConfig = z
+  .object({
+    /** Desligada por padrão: /pauta só roda quando o dono liga. */
+    enabled: z.boolean().default(false),
+    /** Fontes distintas por pauta (o desenho pede 3 a 5). */
+    maxSources: z.number().int().min(3).max(5).default(4),
+    /** Janela de datas do Google News, em dias. */
+    windowDays: z.number().int().positive().max(30).default(7),
+    hl: z.string().min(2).default("pt-BR"),
+    gl: z.string().length(2).default("BR"),
+  })
+  .strict();
+
 export const RetentionConfig = z
   .object({
     /** Desligada por padrão: só lista/planeja; a remoção real liga com OK do dono. */
@@ -216,6 +229,7 @@ export const ProfileConfig = z.object({
   pipeline: PipelineConfig.default({}),
   telegram: TelegramConfig.default({}),
   retention: RetentionConfig.default({}),
+  research: ResearchConfig.default({}),
   /** "default" = templates/<template>/models.json, or a path relative to the profile dir. */
   models: z.string().default("default"),
   /** Versão do formato deste perfil (ausente = a atual). */

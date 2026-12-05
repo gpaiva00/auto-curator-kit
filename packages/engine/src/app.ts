@@ -33,6 +33,7 @@ import { join } from "node:path";
 import type { ProfileBundle } from "./config.js";
 import * as jobs from "./jobs.js";
 import { runRetentionJob } from "./retention-job.js";
+import { z } from "zod";
 import { loadVeto, queueGate, type VetoRules } from "./policy.js";
 import { addDay, localInstant, nextSlot } from "./slots.js";
 import { saveProfileSetting, settingViews } from "./settings.js";
@@ -56,7 +57,32 @@ export interface AppDeps {
   veto?: VetoRules;
   /** Hosts de mídia por nome, usados pela retenção para apagar a cópia remota. */
   hosts?: Record<string, MediaHost | undefined>;
+  /** /pauta: coleta as fontes do Google News e lê as páginas (injetável nos testes). */
+  pautaSources?: (topic: string, now: Date) => Promise<PautaSourceEvidence[]>;
 }
+
+export interface PautaSourceEvidence {
+  title: string;
+  url: string;
+  site: string;
+  publishedAt: string;
+  excerpt: string;
+  /** Texto completo usado para validar a citação literal; não é gravado no item. */
+  text: string;
+}
+
+export interface PautaFact {
+  fact: string;
+  quote: string;
+  sourceUrl: string;
+}
+
+const PAUTA_DOSSIER_PROMPT = [
+  "Você monta um dossiê factual para uma pauta a partir de páginas de imprensa já lidas.",
+  "Para cada fato, devolva: fact (uma frase objetiva), quote (trecho LITERAL copiado do texto da fonte) e sourceUrl (uma das URLs fornecidas).",
+  "Nunca invente fato, número, pessoa ou citação; não parafraseie dentro de quote.",
+  "Se as fontes não sustentarem nenhum fato, devolva {\"facts\": []}.",
+].join("\n");
 
 export interface TickResult {
   triage: jobs.TriageResult;
@@ -218,6 +244,100 @@ export class App implements BotActions {
     }
     const item = this.store.insertRaw({ ...raw, origin: "manual" }, { score: 100, reason: "manual" });
     return item ? { item } : { error: "Esse item já foi adicionado." };
+  }
+
+  // ------------------------------------------------------------ pauta
+
+  /** /pauta <assunto>: fontes datadas + dossiê com citação literal; item segue o pipeline normal. */
+  async addPauta(topic: string): Promise<{ item?: Item; error?: string; code?: "disabled" | "few_sources" | "duplicate" | "other"; sources?: number }> {
+    const assunto = topic.trim();
+    if (!assunto) return { error: "Envie o assunto: /pauta <assunto>.", code: "other" };
+    const research = this.bundle.profile.research;
+    if (!research.enabled) {
+      return { error: "A pauta por assunto está desligada neste perfil (research.enabled=false).", code: "disabled" };
+    }
+    if (!this.d.pautaSources) return { error: "Coleta de pauta não configurada.", code: "other" };
+    const now = this.clock.now();
+    let sources: PautaSourceEvidence[];
+    try {
+      sources = await this.d.pautaSources(assunto, now);
+    } catch (e) {
+      return { error: `Não consegui ler as fontes agora (${errMsg(e)}).`, code: "other" };
+    }
+    if (sources.length < 2) {
+      return {
+        error: "Achei menos de 2 fontes com trecho útil. Mande um link de referência ou um assunto mais específico.",
+        code: "few_sources",
+        sources: sources.length,
+      };
+    }
+
+    let dossier: { facts: PautaFact[] };
+    try {
+      dossier = await this.buildPautaDossier(assunto, sources);
+    } catch (e) {
+      return { error: `Não consegui montar o dossiê agora (${errMsg(e)}).`, code: "other", sources: sources.length };
+    }
+    const extra = {
+      kind: "pauta",
+      topic: assunto,
+      windowDays: research.windowDays,
+      sources: sources.map(({ text: _text, ...rest }) => rest),
+      facts: dossier.facts,
+      insufficient: dossier.facts.length === 0,
+      generatedAt: now.toISOString(),
+    };
+    const text = dossier.facts.length
+      ? dossier.facts.map((f) => `- ${f.fact}`).join("\n")
+      : `Sem fatos com citação literal suficientes sobre ${assunto}.`;
+    const day = dayKey(now, this.bundle.profile.timezone);
+    const item = this.store.insertRaw(
+      {
+        dedupeKey: `pauta:${assunto.toLowerCase()}:${day}`,
+        origin: "pauta",
+        source: `pauta: ${assunto}`,
+        author: "",
+        title: assunto,
+        text,
+        postedAt: now.toISOString(),
+        media: [],
+        engagement: {},
+        extra,
+      },
+      { score: 100, reason: `pauta: ${assunto}` },
+    );
+    if (!item) return { error: "Essa pauta já foi criada hoje; mude o assunto ou tente amanhã.", code: "duplicate" };
+    return { item, sources: sources.length };
+  }
+
+  private async buildPautaDossier(topic: string, sources: PautaSourceEvidence[]): Promise<{ facts: PautaFact[] }> {
+    const Dossier = z.object({
+      facts: z
+        .array(z.object({ fact: z.string(), quote: z.string(), sourceUrl: z.string() }))
+        .default([]),
+    });
+    const out = await this.d.llm.json({
+      role: "curator",
+      system: PAUTA_DOSSIER_PROMPT,
+      user: JSON.stringify({
+        topic,
+        sources: sources.map((s) => ({ title: s.title, url: s.url, site: s.site, publishedAt: s.publishedAt, text: s.text })),
+      }),
+      schema: Dossier,
+      label: `pauta:${topic}`,
+    });
+    const byUrl = new Map(sources.map((s) => [s.url, s]));
+    const norm = (v: string) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+    const facts: PautaFact[] = [];
+    for (const f of out.value.facts) {
+      const src = byUrl.get(f.sourceUrl.trim());
+      const fact = f.fact.trim();
+      const quote = f.quote.trim();
+      // Sem citação literal encontrada no texto da fonte, o fato não entra.
+      if (!src || !fact || quote.length < 20 || !norm(src.text).includes(norm(quote))) continue;
+      if (!facts.some((x) => x.sourceUrl === src.url && norm(x.quote) === norm(quote))) facts.push({ fact, quote, sourceUrl: src.url });
+    }
+    return { facts };
   }
 
   // ------------------------------------------------------------ approval flow
