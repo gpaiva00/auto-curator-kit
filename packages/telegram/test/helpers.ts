@@ -165,6 +165,13 @@ export class FakeActions implements BotActions {
     if (input === "bad") return { error: "link inválido" };
     return { item: this.store.add(item({ id: "p_new1", status: "new" })) };
   }
+  async addPauta(topic: string) {
+    this.log.push(`pauta:${topic}`);
+    if (topic === "pouco") return { error: "poucas fontes", code: "few_sources" as const, sources: 1 };
+    if (topic === "falha") return { error: "sem rede", code: "other" as const };
+    if (topic === "desligada") return { error: "desligada", code: "disabled" as const };
+    return { item: this.store.add(item({ id: "p_pauta", status: "new" })), sources: 4 };
+  }
   async runPipeline() {
     this.log.push("runPipeline");
   }

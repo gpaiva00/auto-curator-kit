@@ -228,6 +228,8 @@ export interface DestinationOutcome {
 export interface BotActions {
   /** /add: URL or text. Returns the new item or why not. */
   addManual(input: string): Promise<{ item?: Item; error?: string }>;
+  /** /pauta <assunto>: pesquisa e cria o item com dossiê citado. */
+  addPauta(topic: string): Promise<{ item?: Item; error?: string; code?: "disabled" | "few_sources" | "duplicate" | "other"; sources?: number }>;
   /** Runs the pipeline once (triage -> curate -> prepare -> send for approval). */
   runPipeline(): Promise<void>;
   /** /ler: runs every source once. Returns a one-line summary (pt-BR). */
@@ -289,4 +291,6 @@ export interface ApprovalUiConfig {
   noMediaHost?: string[];
   /** MediaConfig.carousel.enabled: shows the 🧩 Carrossel button on the approval card. */
   carouselEnabled?: boolean;
+  /** research.windowDays do perfil, usado no texto do /pauta. */
+  researchWindowDays?: number;
 }

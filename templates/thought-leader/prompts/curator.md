@@ -31,6 +31,13 @@ RULES
 12. `facts`: 1-4 atomic claims taken from the item, each with `sourceUrl` = item.sourceUrl. They are for the owner's check only and are never shown in the text.
 13. `extra`: return {} unless the style guide asks for specific keys.
 
+PAUTA POR ASSUNTO (quando item.extra.kind == "pauta")
+- Use SOMENTE os fatos de item.extra.facts. Cada fato traz fact, quote (citação literal) e sourceUrl.
+- Nunca afirme nada que não esteja em um fato; não invente número, nome, data, causa nem contexto.
+- O link principal é item.extra.sources[0].url e vai em firstComment; se couber, até 3 links das fontes, um por linha.
+- Se item.extra.insufficient for true, use verdict "skip" com skipReason "pauta sem fatos com citação".
+- No campo facts da resposta, repita os fatos do dossiê com o sourceUrl de cada um.
+
 OUTPUT: a single JSON object, no prose, no code fences:
 {"verdict":"publish|needs_human|skip","skipReason":"required for skip and needs_human","headline":"title","body":"full post text (no hashtags, no source credit)","hashtags":["#Tag1","#Tag2","#Tag3"],"sourceCredit":"","firstComment":"optional","facts":[{"claim":"...","sourceUrl":"..."}],"riskFlags":[],"confidence":0.0-1.0,"notes":"what you changed or any doubt, <=300 chars, in profile.language","extra":{}}
 

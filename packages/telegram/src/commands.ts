@@ -1,6 +1,7 @@
 /** Single table: drives setMyCommands, /ajuda and dispatch. `name` is registered in the "/" menu; aliases only dispatch. */
 export const BOT_COMMANDS = [
   { name: "add", aliases: [], args: "<link ou texto>", description: "Cria um item agora (colar só o link também funciona)" },
+  { name: "pauta", aliases: ["assunto"], args: "<assunto>", description: "Monta a pauta de hoje com fontes datadas" },
   { name: "ler", aliases: ["scan"], args: "", description: "Roda as fontes agora" },
   { name: "pendentes", aliases: ["pending"], args: "", description: "O que espera a sua aprovação" },
   { name: "fila", aliases: ["queue"], args: "", description: "Tudo em andamento, agrupado por status" },

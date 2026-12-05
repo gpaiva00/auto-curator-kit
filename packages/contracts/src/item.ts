@@ -30,7 +30,7 @@ export const TRANSITIONS: Record<Status, readonly Status[]> = {
 
 export const canTransition = (from: Status, to: Status): boolean => TRANSITIONS[from].includes(to);
 
-export const Origin = z.enum(["feed", "profile", "manual"]);
+export const Origin = z.enum(["feed", "profile", "manual", "pauta"]);
 export type Origin = z.infer<typeof Origin>;
 
 /** A piece of media attached to an item: from the source (url) and/or downloaded (localPath). */

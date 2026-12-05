@@ -13,7 +13,7 @@ import {
 } from "@auto-curator/contracts";
 import { App, ConfigError, FilePromptProvider, LlmClient, Store, createLogger, describeChain, loadProfile, loadVeto, resolveRoleChain, type ProfileBundle, type VetoRules } from "@auto-curator/engine";
 import { createDownloaderFromEnv, createPreparer } from "@auto-curator/media";
-import { createSource, orderForInput, type SourceEntry } from "@auto-curator/sources";
+import { collectPautaSources, createSource, orderForInput, type SourceEntry } from "@auto-curator/sources";
 import { TelegramApi, TelegramBot } from "@auto-curator/telegram";
 import { resolveParts } from "./checks.js";
 import type { KitPlugins } from "./plugins.js";
@@ -67,6 +67,7 @@ export function uiConfig(bundle: ProfileBundle, noMediaHost: string[] = []): App
     timezone: p.timezone,
     noMediaHost,
     carouselEnabled: p.media.carousel.enabled,
+    researchWindowDays: p.research.windowDays,
   };
 }
 
@@ -117,7 +118,8 @@ export function buildRuntime(profileDir: string, env: NodeJS.ProcessEnv, opts: B
       : undefined;
 
     const hosts = parts.mediaHost ? { [parts.mediaHost.name]: parts.mediaHost } : undefined;
-    const app = new App({ bundle, store, llm, prompts, sources, preparer, publishers, notifier, logger, env, veto, ...(hosts ? { hosts } : {}) });
+    const pautaSources = (topic: string, now: Date) => collectPautaSources(topic, profile.research, { logger }, now);
+    const app = new App({ bundle, store, llm, prompts, sources, preparer, publishers, notifier, logger, env, veto, ...(hosts ? { hosts } : {}), pautaSources });
 
     if (opts.withTelegram) {
       // as variáveis do Telegram já foram conferidas em resolveParts

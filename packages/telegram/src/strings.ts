@@ -73,6 +73,13 @@ export const S = {
 
   // commands
   addUsage: "ℹ️ Uso: /add <link ou texto>",
+  pautaUsage: "ℹ️ Uso: /pauta <assunto> — ex.: /pauta Muse",
+  pautaAck: (topic: string, days: number) =>
+    `🔎 Montando a pauta de “${topic}” com fontes ${days === 1 ? "do último dia" : `dos últimos ${days} dias`}…`,
+  pautaAdded: (topic: string, sources: number) => `✅ Pauta de “${topic}” criada com ${sources} fonte(s). Vou curar e aviso quando o card estiver pronto.`,
+  pautaFewSources: (topic: string) => `❌ Achei menos de 2 fontes com trecho útil sobre “${topic}”. Mande um link de referência ou um assunto mais específico.`,
+  pautaFailed: (e: string) => `❌ Não deu para montar a pauta: ${e}. Tente de novo ou mande um link com /add.`,
+  pautaDisabled: "⚠️ A pauta por assunto está desligada neste perfil. Peça ao dono para ligar research.enabled ou use /add.",
   added: (label: string) => `✅ Adicionado: ${label}. Vou processar e aviso quando houver algo para aprovar.`,
   addFailed: (e: string) => `❌ Não deu para adicionar: ${e}`,
   refazerUsage: "ℹ️ Uso: /refazer <id> <instrução>. Ex.: /refazer p_ab12 mais curto. Os ids aparecem em /pendentes e /fila.",

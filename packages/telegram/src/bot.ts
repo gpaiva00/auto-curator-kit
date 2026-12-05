@@ -282,6 +282,8 @@ export class TelegramBot implements Notifier {
     switch (cmd) {
       case "add":
         return this.cmdAdd(arg, chat);
+      case "pauta":
+        return this.cmdPauta(arg, chat);
       case "ler":
         await this.reply(chat, S.reading);
         return this.detach(chat, async () => {
@@ -344,6 +346,22 @@ export class TelegramBot implements Notifier {
       const r = await this.d.actions.addManual(input);
       if (!r.item) return void (await this.reply(chat, S.addFailed(r.error ?? "motivo desconhecido")));
       await this.reply(chat, S.added(postLabel(r.item)));
+      await this.d.actions.runPipeline();
+    });
+  }
+
+  private async cmdPauta(arg: string, chat: string): Promise<void> {
+    const topic = arg.trim();
+    if (!topic) return void (await this.reply(chat, S.pautaUsage));
+    await this.reply(chat, S.pautaAck(topic, this.d.ui.researchWindowDays ?? 7));
+    this.detach(chat, async () => {
+      const r = await this.d.actions.addPauta(topic);
+      if (!r.item) {
+        if (r.code === "disabled") return void (await this.reply(chat, S.pautaDisabled));
+        if (r.code === "few_sources") return void (await this.reply(chat, S.pautaFewSources(topic)));
+        return void (await this.reply(chat, S.pautaFailed(r.error ?? "motivo desconhecido")));
+      }
+      await this.reply(chat, S.pautaAdded(topic, r.sources ?? 0));
       await this.d.actions.runPipeline();
     });
   }

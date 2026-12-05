@@ -2,6 +2,7 @@ export * from "./registry.js";
 export type { SourceDeps } from "./types.js";
 export { FeedSource, createRssSource, parseFeed, type FeedItem } from "./rss.js";
 export { buildGoogleNewsUrl, createGoogleNewsSource } from "./google-news.js";
+export { collectPautaSources } from "./pauta.js";
 export { GoogleTrendsSource, createGoogleTrendsSource, parseTrendsRss, parseTraffic, trendsUrl, type TrendCandidate } from "./google-trends.js";
 export { ManualSource, createManualSource, orderForInput } from "./manual.js";
 export { XFeedSource, createXFeedSource, parseArticles, xBlockReason, xPrefilter, largeImageUrl, contentLength, X_SNAPSHOT_SCRIPT, type XPost, type RawArticle, type XSnapshot } from "./x-feed.js";

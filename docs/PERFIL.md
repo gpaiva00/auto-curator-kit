@@ -190,6 +190,17 @@ O job da retenção roda no agendador a cada `intervalMinutes`. Desligado, só r
 
 Regras: item rejeitado ou descartado apaga o local na transição; aprovado sem Buffer apaga 24h depois do último uso, se não há publicação `queued`/`failed`; aprovado com Buffer só apaga depois que o post sai do Buffer (`published`, erro definitivo ou apagado lá) mais 24h. Status indisponível mantém os arquivos, tenta de novo depois e avisa uma vez após 72h. A consulta é em lote: uma listagem por organização por ciclo, paginando só se `hasNextPage`; cada página conta 1 requisição no teto diário. O ciclo gasta no máximo 3 páginas (300 posts), para quando já achou todos os ids pendentes e guarda o cursor para retomar o restante no ciclo seguinte. O log do ciclo registra páginas gastas e ids pendentes. Pior caso: 3 páginas × 12 ciclos + publicações; com 4 posts/dia dá 40 requisições/dia (1.200 em 30 dias) e com 20 posts/dia 56/dia (1.680 em 30 dias), antes das 206 já gastas na janela. O cursor fica em memória: reiniciar o processo recomeça a varredura do topo, aceitável porque hoje a varredura completa tem 2 páginas. O teto de páginas é global e o ciclo recomeça pela organização 1; com mais de uma organização, a seguinte avança mais devagar, sem pular posts. A remoção no host só acontece onde o host implementa `remove` (R2 sim, imgBB não).
 
+### `research`
+
+| Campo | Padrão | Efeito |
+|---|---|---|
+| `enabled` | `false` | Liga o comando `/pauta <assunto>` (alias `/assunto`). Desligado, o bot responde que a pauta está desligada e não coleta nada. |
+| `maxSources` | `4` | Domínios distintos por pauta (3 a 5). Menos de 2 com trecho útil: não cria item. |
+| `windowDays` | `7` | Janela de datas enviada ao Google News (`when:7d`) e conferida nas datas do feed. |
+| `hl` / `gl` | `pt-BR` / `BR` | Idioma e país da busca no Google News. |
+
+O `/pauta` consulta o Google News, resolve até 8 links, lê cada página com o mesmo leitor do `/add` (`readHtml`/`articleText`) e deduplica por domínio e título normalizado. Falha, timeout ou 429 em uma fonte não derruba o comando. O dossiê é montado por uma chamada de LLM: cada fato precisa de citação literal encontrada no texto lido e de uma URL das fontes; sem os dois, o fato é descartado. O item nasce com origin `pauta`, score 100 e extra `{kind, topic, windowDays, sources, facts, insufficient, generatedAt}`, e segue o pipeline normal (limite diário, orçamento e aprovação); nada é publicado sozinho. Com dossiê vazio, o item fica `insufficient` e o curador deve pular.
+
 ### `telegram`
 
 | Campo | Padrão | Notas |
