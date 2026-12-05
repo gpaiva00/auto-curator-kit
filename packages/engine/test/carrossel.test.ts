@@ -388,7 +388,8 @@ describe("fallback de carrossel no publish", () => {
     expect(pub.calls).toHaveLength(1);
     expect(out[0]).toMatchObject({ platform: "linkedin", kind: "failed" });
     expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "failed" });
-    expect(t.notifier.notices).toHaveLength(0);
+    const definitiva = err instanceof PublishError && err.opts.fatal === true;
+    expect(t.notifier.notices.filter((n) => n.includes("falha definitiva"))).toHaveLength(definitiva ? 1 : 0);
   });
 
   it.each([
@@ -430,7 +431,7 @@ describe("fallback de carrossel no publish", () => {
     expect(await appWith(t, pub).releaseDue()).toBe("fila: 0 enviado(s), 1 com falha");
     expect(pub.calls).toHaveLength(1);
     expect(t.store.publicationsOf(id)[0]).toMatchObject({ status: "failed", error: "Buffer: canal desconectado", note: null });
-    expect(t.notifier.notices).toHaveLength(0);
+    expect(t.notifier.notices.filter((n) => n.includes("falha definitiva"))).toHaveLength(1);
   });
 
   it("releaseDue sem recusa explícita não tenta de novo", async () => {

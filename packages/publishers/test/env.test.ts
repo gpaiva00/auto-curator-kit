@@ -26,6 +26,6 @@ describe("createBufferFromEnv", () => {
     await pub!.publish(req());
     expect(calls.at(-1)!.body.variables.input.channelId).toBe("ig-env");
     expect(calls.at(-1)!.headers.authorization).toBe("Bearer K");
-    expect(calls.some((c) => c.body.query.includes("account"))).toBe(false);
+    expect(calls.some((c) => c.body.query.includes("channels("))).toBe(false);
   });
 });

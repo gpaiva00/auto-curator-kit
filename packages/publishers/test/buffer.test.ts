@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PublishError } from "@auto-curator/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BufferPublisher, normalizeBufferStatus } from "../src/buffer.js";
 import { bufferRoute, clip, dest, documentMedia, fakeFetch, imageHost, json, photo, req } from "./fake-fetch.js";
 
@@ -54,11 +54,114 @@ describe("BufferPublisher: modes", () => {
   });
 });
 
+describe("BufferPublisher: fila do canal", () => {
+  function queueNet(scheduled: number) {
+    const { fetch, calls } = fakeFetch((rec) => {
+      const q: string = rec.body.query;
+      if (q.includes("account {")) return json({ data: { account: { organizations: [{ id: "o1" }] } } });
+      if (q.includes("channelIds")) {
+        return json({ data: { posts: { edges: Array.from({ length: scheduled }, (_, i) => ({ node: { id: `s${i}` } })) } } });
+      }
+      if (q.includes("createPost")) return json({ data: { createPost: { post: { id: "p1" } } } });
+      return json({ data: {} });
+    });
+    return { fetch, calls };
+  }
+
+  it("fila cheia: recusa antes do createPost", async () => {
+    const { fetch, calls } = queueNet(10);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await pub.publish(req({ destination: dest({ platform: "linkedin" }) })).catch((e) => e);
+    expect(err).toBeInstanceOf(PublishError);
+    expect(err.opts.limitReached).toBe(true);
+    expect(err.message).toContain("10 de 10");
+    expect(err.message).toContain("1 vaga livre");
+    expect(calls.some((c) => c.body.query.includes("createPost"))).toBe(false);
+  });
+
+  it("9 de 10 também recusa: a vaga fica para a esteira", async () => {
+    const { fetch, calls } = queueNet(9);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    const err = await pub.publish(req({ destination: dest({ platform: "linkedin" }) })).catch((e) => e);
+    expect(err.opts.limitReached).toBe(true);
+    expect(calls.some((c) => c.body.query.includes("createPost"))).toBe(false);
+  });
+
+  it("500 ao ler organizações cai para 0, avisa e publica", async () => {
+    const { fetch, calls } = fakeFetch((rec) => {
+      const q: string = rec.body.query;
+      if (q.includes("account {")) return json({}, 500);
+      if (q.includes("channelIds")) return json({ data: { posts: { edges: [] } } });
+      if (q.includes("createPost")) return json({ data: { createPost: { post: { id: "p1" } } } });
+      return json({ data: {} });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+      expect(await pub.publish(req({ destination: dest({ platform: "linkedin" }) }))).toEqual({ externalId: "p1", mode: "draft" });
+      expect(calls.some((c) => c.body.query.includes("createPost"))).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("não consegui contar a fila"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("GraphQL malformado no count também cai para 0 e publica", async () => {
+    const { fetch, calls } = fakeFetch((rec) => {
+      const q: string = rec.body.query;
+      if (q.includes("account {")) return json({ errors: [{ message: "boom" }] });
+      if (q.includes("channelIds")) return json({ data: { posts: { edges: [] } } });
+      if (q.includes("createPost")) return json({ data: { createPost: { post: { id: "p1" } } } });
+      return json({ data: {} });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+      expect(await pub.publish(req({ destination: dest({ platform: "linkedin" }) }))).toEqual({ externalId: "p1", mode: "draft" });
+      expect(calls.some((c) => c.body.query.includes("createPost"))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("conta vazia segue para o createPost", async () => {
+    const { fetch, calls } = fakeFetch((rec) => {
+      const q: string = rec.body.query;
+      if (q.includes("account {")) return json({ data: { account: { organizations: [] } } });
+      if (q.includes("createPost")) return json({ data: { createPost: { post: { id: "p1" } } } });
+      return json({ data: {} });
+    });
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    expect(await pub.publish(req({ destination: dest({ platform: "linkedin" }) }))).toEqual({ externalId: "p1", mode: "draft" });
+    expect(calls.some((c) => c.body.query.includes("createPost"))).toBe(true);
+  });
+
+  it("429 no count da fila não publica e respeita o retry-after", async () => {
+    const { fetch, calls } = fakeFetch((rec) => {
+      const q: string = rec.body.query;
+      if (q.includes("account {")) return json({ data: { account: { organizations: [{ id: "o1" }] } } });
+      if (q.includes("channelIds")) return json({}, 429, { "retry-after": "120" });
+      if (q.includes("createPost")) return json({ data: { createPost: { post: { id: "p1" } } } });
+      return json({ data: {} });
+    });
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    await expect(pub.publish(req({ destination: dest({ platform: "linkedin" }) }))).rejects.toMatchObject({ opts: { retryAfterSec: 120 } });
+    expect(calls.some((c) => c.body.query.includes("createPost"))).toBe(false);
+  });
+
+  it("fila livre: publica normalmente", async () => {
+    const { fetch, calls } = queueNet(0);
+    const pub = new BufferPublisher({ apiKey: "K", channels: { linkedin: "li1" }, fetch });
+    expect(await pub.publish(req({ destination: dest({ platform: "linkedin" }) }))).toEqual({ externalId: "p1", mode: "draft" });
+    expect(calls.some((c) => c.body.query.includes("createPost"))).toBe(true);
+  });
+});
+
 describe("BufferPublisher: channel discovery", () => {
-  it("uses the configured channel without querying the account", async () => {
+  it("uses the configured channel without discovering it", async () => {
     const { fetch, calls } = fakeFetch(bufferRoute({ channels: twoChannels }));
     await new BufferPublisher({ apiKey: "K", channels: { linkedin: "cfg" }, fetch }).publish(req({ destination: dest({ platform: "linkedin" }) }));
-    expect(calls.map((c) => c.body.query).some((q: string) => q.includes("account"))).toBe(false);
+    expect(calls.map((c) => c.body.query).some((q: string) => q.includes("channels("))).toBe(false);
     expect(calls.at(-1)!.body.variables.input.channelId).toBe("cfg");
   });
 

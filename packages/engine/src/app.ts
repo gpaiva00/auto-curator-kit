@@ -469,7 +469,8 @@ export class App implements BotActions {
             continue;
           }
           this.log.warn(`buffer falhou (${dest.platform}): ${errMsg(e)}`);
-          this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "failed", error: errMsg(e) });
+          const failedPub = this.store.addPublication({ itemId: id, platform: dest.platform, publisher: dest.publisher, status: "failed", error: errMsg(e) });
+          await this.notifyPublishFailure(item, dest.platform, failedPub.id, errMsg(e), e instanceof PublishError && Boolean(e.opts.fatal || e.opts.rejected));
           outcomes.push({ platform: dest.platform, kind: "failed", error: errMsg(e) });
           continue;
         }
@@ -541,6 +542,7 @@ export class App implements BotActions {
           }
           this.log.warn(`envio da fila falhou (${p.platform}): ${errMsg(e)}`);
           this.store.updatePublication(p.id, { status: "failed", error: errMsg(e) });
+          await this.notifyPublishFailure(item, p.platform, p.id, errMsg(e), e instanceof PublishError && Boolean(e.opts.fatal || e.opts.rejected));
           failed++;
           // Mesmo pacote manual do ✅: mídia + texto + "Publiquei" para o dono postar à mão.
           await this.sendManualPackage(item, p.platform, p.id);
@@ -549,6 +551,15 @@ export class App implements BotActions {
       if (waitUntil) return `fila: em espera até ${this.hhmm(waitUntil)}`;
       return `fila: ${sent} enviado(s), ${failed} com falha`;
     });
+  }
+
+  /** Aviso curto de falha definitiva, uma vez por publicação (não repete a cada ciclo). */
+  private async notifyPublishFailure(item: Item, platform: string, publicationId: string, error: string, definitive: boolean): Promise<void> {
+    if (!definitive) return;
+    const key = `buffer:failed-notified:${publicationId}`;
+    if (this.store.kvGet(key)) return;
+    this.store.kvSet(key, this.clock.now().toISOString());
+    await this.notice(`⚠️ Buffer: falha definitiva no ${platformLabel(platform)}. O post "${itemLabel(item)}" não foi agendado: ${shortReason(error, 140)}.`);
   }
 
   private async sendManualPackage(item: Item, platform: string, publicationId: string): Promise<void> {
