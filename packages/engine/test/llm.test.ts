@@ -49,6 +49,20 @@ describe("llm", () => {
     expect(n).toBe(2);
   });
 
+  it("aceita aspas internas escapadas e quebra de linha dentro de string", async () => {
+    const texto = 'Ele disse: "vamos!"\nAgora é oficial.';
+    const { c } = client((async () => reply(JSON.stringify({ s: texto }))) as typeof fetch);
+    const r = await c.json({ role: "curator", system: "s", user: "u", schema: z.object({ s: z.string() }) });
+    expect(r.value.s).toBe(texto);
+  });
+
+  it("JSON truncado não é remendado: falha após o reparo", async () => {
+    let n = 0;
+    const { c } = client((async () => (n++, reply('{"n":1,"items":[{"a":1}'))) as typeof fetch, models(10, false));
+    await expect(c.json({ role: "curator", system: "s", user: "u", schema })).rejects.toBeInstanceOf(LlmOutputError);
+    expect(n).toBe(2);
+  });
+
   it("refuses calls past the monthly budget without fetching", async () => {
     let called = 0;
     const { c, store } = client((async () => (called++, reply('{"n":1}'))) as typeof fetch, models(1));

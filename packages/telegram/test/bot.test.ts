@@ -130,6 +130,15 @@ describe("commands and aliases", () => {
 
     await t.text("/pauta");
     expect(t.sent().at(-1)).toBe("ℹ️ Uso: /pauta <assunto> — ex.: /pauta Muse");
+
+    await t.text("/pauta degradada");
+    expect(t.sent().at(-1)).toBe("✅ Pauta de “degradada” criada com 4 fonte(s), montada com trechos das fontes porque o modelo não respondeu. Vou curar e aviso quando o card estiver pronto.");
+  });
+
+  it("mensagem de falha do /pauta não repete o ponto final", async () => {
+    const { S } = await import("../src/strings.js");
+    expect(S.pautaFailed("Não deu.")).toBe("❌ Não deu para montar a pauta: Não deu. Tente de novo ou mande um link com /add.");
+    expect(S.pautaFailed("LLM curator devolveu JSON inválido após o reparo: not parseable (x).")).not.toContain(")..");
   });
 
   it("/pauta usa o windowDays efetivo do perfil no ack", async () => {

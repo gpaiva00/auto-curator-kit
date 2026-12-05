@@ -79,10 +79,32 @@ export interface PautaFact {
 
 const PAUTA_DOSSIER_PROMPT = [
   "Você monta um dossiê factual para uma pauta a partir de páginas de imprensa já lidas.",
-  "Para cada fato, devolva: fact (uma frase objetiva), quote (trecho LITERAL copiado do texto da fonte) e sourceUrl (uma das URLs fornecidas).",
-  "Nunca invente fato, número, pessoa ou citação; não parafraseie dentro de quote.",
-  "Se as fontes não sustentarem nenhum fato, devolva {\"facts\": []}.",
+  "Regras de saída: no máximo 5 fatos. Cada fato tem fact (uma frase curta e objetiva), quote e sourceUrl.",
+  "quote deve ser um trecho LITERAL copiado do texto da fonte, em UMA linha, com no máximo 200 caracteres e sem aspas duplas internas (use aspas simples se precisar).",
+  "sourceUrl deve ser exatamente uma das URLs fornecidas.",
+  "Nunca invente fato, número, pessoa, data ou citação; não parafraseie dentro de quote.",
+  "Se as fontes não sustentarem nenhum fato, devolva exatamente {\"facts\": []} e nada mais.",
 ].join("\n");
+
+/** Plano B sem LLM: frases literais dos textos lidos, 1 a 2 por fonte, tamanho 20–200. */
+export function extractiveFacts(sources: PautaSourceEvidence[], max = 5): PautaFact[] {
+  const facts: PautaFact[] = [];
+  const seen = new Set<string>();
+  for (const src of sources) {
+    let daFonte = 0;
+    for (const raw of src.text.split(/(?<=[.!?])\s+/)) {
+      if (facts.length >= max) return facts;
+      const frase = raw.replace(/\s+/g, " ").trim();
+      if (frase.length < 20 || frase.length > 200) continue;
+      const key = frase.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      facts.push({ fact: frase, quote: frase, sourceUrl: src.url });
+      if (++daFonte >= 2) break;
+    }
+  }
+  return facts;
+}
 
 export interface TickResult {
   triage: jobs.TriageResult;
@@ -249,7 +271,7 @@ export class App implements BotActions {
   // ------------------------------------------------------------ pauta
 
   /** /pauta <assunto>: fontes datadas + dossiê com citação literal; item segue o pipeline normal. */
-  async addPauta(topic: string): Promise<{ item?: Item; error?: string; code?: "disabled" | "few_sources" | "duplicate" | "other"; sources?: number }> {
+  async addPauta(topic: string): Promise<{ item?: Item; error?: string; code?: "disabled" | "few_sources" | "duplicate" | "other"; sources?: number; degraded?: boolean }> {
     const assunto = topic.trim();
     if (!assunto) return { error: "Envie o assunto: /pauta <assunto>.", code: "other" };
     const research = this.bundle.profile.research;
@@ -262,7 +284,8 @@ export class App implements BotActions {
     try {
       sources = await this.d.pautaSources(assunto, now);
     } catch (e) {
-      return { error: `Não consegui ler as fontes agora (${errMsg(e)}).`, code: "other" };
+      this.log.warn(`pauta: coleta falhou (${errMsg(e)})`);
+      return { error: "Não consegui ler as fontes agora.", code: "other" };
     }
     if (sources.length < 2) {
       return {
@@ -273,10 +296,19 @@ export class App implements BotActions {
     }
 
     let dossier: { facts: PautaFact[] };
+    let degraded = false;
     try {
-      dossier = await this.buildPautaDossier(assunto, sources);
+      dossier = await this.buildPautaDossier(assunto, sources, false);
     } catch (e) {
-      return { error: `Não consegui montar o dossiê agora (${errMsg(e)}).`, code: "other", sources: sources.length };
+      this.log.warn(`pauta: dossiê falhou (${errMsg(e)}); tentando de novo com instrução estrita`);
+      try {
+        dossier = await this.buildPautaDossier(assunto, sources, true);
+      } catch (e2) {
+        // Plano B: nada de LLM; frases literais das fontes já lidas.
+        this.log.warn(`pauta: dossiê falhou de novo (${errMsg(e2)}); usando trechos literais das fontes`);
+        dossier = { facts: extractiveFacts(sources) };
+        degraded = true;
+      }
     }
     const extra = {
       kind: "pauta",
@@ -285,6 +317,7 @@ export class App implements BotActions {
       sources: sources.map(({ text: _text, ...rest }) => rest),
       facts: dossier.facts,
       insufficient: dossier.facts.length === 0,
+      degraded,
       generatedAt: now.toISOString(),
     };
     const text = dossier.facts.length
@@ -307,10 +340,10 @@ export class App implements BotActions {
       { score: 100, reason: `pauta: ${assunto}` },
     );
     if (!item) return { error: "Essa pauta já foi criada hoje; mude o assunto ou tente amanhã.", code: "duplicate" };
-    return { item, sources: sources.length };
+    return { item, sources: sources.length, ...(degraded ? { degraded: true } : {}) };
   }
 
-  private async buildPautaDossier(topic: string, sources: PautaSourceEvidence[]): Promise<{ facts: PautaFact[] }> {
+  private async buildPautaDossier(topic: string, sources: PautaSourceEvidence[], strict: boolean): Promise<{ facts: PautaFact[] }> {
     const Dossier = z.object({
       facts: z
         .array(z.object({ fact: z.string(), quote: z.string(), sourceUrl: z.string() }))
@@ -318,10 +351,12 @@ export class App implements BotActions {
     });
     const out = await this.d.llm.json({
       role: "curator",
-      system: PAUTA_DOSSIER_PROMPT,
+      system: strict
+        ? `${PAUTA_DOSSIER_PROMPT}\nA resposta anterior falhou. Responda só o JSON, com no máximo 5 fatos, quote em uma linha SEM aspas duplas internas e com no máximo 200 caracteres.`
+        : PAUTA_DOSSIER_PROMPT,
       user: JSON.stringify({
         topic,
-        sources: sources.map((s) => ({ title: s.title, url: s.url, site: s.site, publishedAt: s.publishedAt, text: s.text })),
+        sources: sources.map((s) => ({ title: s.title, url: s.url, site: s.site, publishedAt: s.publishedAt, text: s.text.slice(0, 2500) })),
       }),
       schema: Dossier,
       label: `pauta:${topic}`,

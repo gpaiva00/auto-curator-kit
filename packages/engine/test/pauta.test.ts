@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { App, StaticPromptProvider, type PautaSourceEvidence } from "../src/index.js";
+import { App, LlmOutputError, StaticPromptProvider, extractiveFacts, type PautaSourceEvidence } from "../src/index.js";
 import { FakeLlm, fixedClock } from "../src/testing.js";
 import { setup } from "./helpers.js";
 
@@ -67,6 +67,49 @@ describe("/pauta: dossiê e item", () => {
     expect(facts).toEqual([{ fact: "Fato válido", quote, sourceUrl: srcs[0]!.url }]);
   });
 
+  it("retry estrito recupera JSON inválido na primeira tentativa", async () => {
+    const t = setup();
+    const srcs = sources(2);
+    const llm = new FakeLlm({ curator: [new LlmOutputError("JSON quebrado", "{"), dossier([{ fact: "Fato do retry", quote, sourceUrl: srcs[0]!.url }])] });
+    const r = await appWith(t, llm, async () => srcs).addPauta("Muse");
+    expect(r.item).toBeDefined();
+    expect(r.degraded).toBeUndefined();
+    expect(llm.calls).toHaveLength(2);
+    expect((t.store.get(r.item!.id)!.extra as { degraded: boolean }).degraded).toBe(false);
+  });
+
+  it("plano B extrativo com 2 fontes marca degraded e usa frases literais", async () => {
+    const t = setup();
+    const srcs = sources(2);
+    const llm = new FakeLlm({ curator: [new LlmOutputError("truncado", "{"), new LlmOutputError("truncado de novo", "{")] });
+    const r = await appWith(t, llm, async () => srcs).addPauta("Muse");
+    expect(r.item).toBeDefined();
+    expect(r.degraded).toBe(true);
+    const extra = t.store.get(r.item!.id)!.extra as { degraded: boolean; facts: { quote: string; sourceUrl: string }[] };
+    expect(extra.degraded).toBe(true);
+    expect(extra.facts.length).toBeGreaterThanOrEqual(2);
+    for (const f of extra.facts) expect(srcs.some((s) => s.text.includes(f.quote))).toBe(true);
+  });
+
+  it("plano B com 1 fonte produz 1 fato, mas o comando ainda recusa criar item", async () => {
+    expect(extractiveFacts(sources(1))).toHaveLength(2);
+    const t = setup();
+    const r = await appWith(t, new FakeLlm({ curator: [new LlmOutputError("x", "{"), new LlmOutputError("y", "{")] }), async () => sources(1)).addPauta("Muse");
+    expect(r.code).toBe("few_sources");
+    expect(t.store.count("new")).toBe(0);
+  });
+
+  it("citação com aspas internas e quebra de linha continua válida quando literal", async () => {
+    const t = setup();
+    const citacao = 'Ele disse: "vamos!"\nAgora é oficial e todos confirmaram.';
+    const srcs = [{ ...sources(2)[0]!, text: `Abertura. ${citacao} Fim da matéria.` }, sources(2)[1]!];
+    const llm = new FakeLlm({ curator: dossier([{ fact: "A declaração", quote: citacao, sourceUrl: srcs[0]!.url }]) });
+    const r = await appWith(t, llm, async () => srcs).addPauta("Muse");
+    const facts = (t.store.get(r.item!.id)!.extra as { facts: { quote: string }[] }).facts;
+    expect(facts).toHaveLength(1);
+    expect(facts[0]!.quote).toBe(citacao);
+  });
+
   it("menos de 2 fontes com trecho útil não cria item", async () => {
     const t = setup();
     const llm = new FakeLlm({ curator: dossier([]) });
@@ -102,6 +145,17 @@ describe("/pauta: dossiê e item", () => {
     const r = await app.addPauta("Muse");
     expect(r.code).toBe("disabled");
     expect(called).toBe(false);
+  });
+
+  it("falha da coleta não expõe detalhe técnico cru", async () => {
+    const t = setup();
+    const app = appWith(t, new FakeLlm(), async () => {
+      throw new Error("ECONNRESET stack trace secreto");
+    });
+    const r = await app.addPauta("Muse");
+    expect(r.code).toBe("other");
+    expect(r.error).toBe("Não consegui ler as fontes agora.");
+    expect(r.error).not.toContain("ECONNRESET");
   });
 
   it("assunto vazio é recusado", async () => {

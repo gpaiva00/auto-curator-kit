@@ -170,6 +170,7 @@ export class FakeActions implements BotActions {
     if (topic === "pouco") return { error: "poucas fontes", code: "few_sources" as const, sources: 1 };
     if (topic === "falha") return { error: "sem rede", code: "other" as const };
     if (topic === "desligada") return { error: "desligada", code: "disabled" as const };
+    if (topic === "degradada") return { item: this.store.add(item({ id: "p_pauta", status: "new" })), sources: 4, degraded: true };
     return { item: this.store.add(item({ id: "p_pauta", status: "new" })), sources: 4 };
   }
   async runPipeline() {
