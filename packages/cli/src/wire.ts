@@ -67,6 +67,7 @@ export function uiConfig(bundle: ProfileBundle, noMediaHost: string[] = []): App
     timezone: p.timezone,
     noMediaHost,
     carouselEnabled: p.media.carousel.enabled,
+    researchWindowDays: p.research.windowDays,
   };
 }
 

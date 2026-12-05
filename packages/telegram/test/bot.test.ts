@@ -132,6 +132,18 @@ describe("commands and aliases", () => {
     expect(t.sent().at(-1)).toBe("ℹ️ Uso: /pauta <assunto> — ex.: /pauta Muse");
   });
 
+  it("/pauta usa o windowDays efetivo do perfil no ack", async () => {
+    const t14 = setup({ uiOver: { researchWindowDays: 14 } });
+    await t14.text("/pauta Muse");
+    expect(t14.sent()[0]).toBe("🔎 Montando a pauta de “Muse” com fontes dos últimos 14 dias…");
+    const t7 = setup({ uiOver: { researchWindowDays: 7 } });
+    await t7.text("/pauta Muse");
+    expect(t7.sent()[0]).toBe("🔎 Montando a pauta de “Muse” com fontes dos últimos 7 dias…");
+    const t1 = setup({ uiOver: { researchWindowDays: 1 } });
+    await t1.text("/pauta Muse");
+    expect(t1.sent()[0]).toBe("🔎 Montando a pauta de “Muse” com fontes do último dia…");
+  });
+
   it("/add, bare URL triggers add, errors and usage", async () => {
     const t = setup();
     await t.text("/add https://x.com/a/status/1 comentário");

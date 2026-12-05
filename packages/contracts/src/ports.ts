@@ -291,4 +291,6 @@ export interface ApprovalUiConfig {
   noMediaHost?: string[];
   /** MediaConfig.carousel.enabled: shows the 🧩 Carrossel button on the approval card. */
   carouselEnabled?: boolean;
+  /** research.windowDays do perfil, usado no texto do /pauta. */
+  researchWindowDays?: number;
 }

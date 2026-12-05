@@ -353,7 +353,7 @@ export class TelegramBot implements Notifier {
   private async cmdPauta(arg: string, chat: string): Promise<void> {
     const topic = arg.trim();
     if (!topic) return void (await this.reply(chat, S.pautaUsage));
-    await this.reply(chat, S.pautaAck(topic, 7));
+    await this.reply(chat, S.pautaAck(topic, this.d.ui.researchWindowDays ?? 7));
     this.detach(chat, async () => {
       const r = await this.d.actions.addPauta(topic);
       if (!r.item) {

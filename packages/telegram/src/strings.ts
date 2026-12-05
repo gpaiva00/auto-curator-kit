@@ -74,7 +74,8 @@ export const S = {
   // commands
   addUsage: "ℹ️ Uso: /add <link ou texto>",
   pautaUsage: "ℹ️ Uso: /pauta <assunto> — ex.: /pauta Muse",
-  pautaAck: (topic: string, days: number) => `🔎 Montando a pauta de “${topic}” com fontes dos últimos ${days} dias…`,
+  pautaAck: (topic: string, days: number) =>
+    `🔎 Montando a pauta de “${topic}” com fontes ${days === 1 ? "do último dia" : `dos últimos ${days} dias`}…`,
   pautaAdded: (topic: string, sources: number) => `✅ Pauta de “${topic}” criada com ${sources} fonte(s). Vou curar e aviso quando o card estiver pronto.`,
   pautaFewSources: (topic: string) => `❌ Achei menos de 2 fontes com trecho útil sobre “${topic}”. Mande um link de referência ou um assunto mais específico.`,
   pautaFailed: (e: string) => `❌ Não deu para montar a pauta: ${e}. Tente de novo ou mande um link com /add.`,
