@@ -221,6 +221,35 @@ describe("limite do Buffer: releaseDue", () => {
     expect(t.store.kvGet("buffer:hold-until:linkedin")).toBe(hold);
   });
 
+  it("falha definitiva marca failed e avisa uma vez, sem repetir no ciclo seguinte", async () => {
+    const t = setup({ profile: { destinations: [DEST("linkedin")] } as never });
+    const a = await queued(t, "post que falha de vez");
+    const pub = new ScriptedPublisher(() => {
+      throw new PublishError("Buffer: o LinkedIn recusou o texto", { fatal: true });
+    });
+    const app = appWith(t, pub);
+    expect(await app.releaseDue()).toBe("fila: 0 enviado(s), 1 com falha");
+    expect(t.store.publicationsOf(a.id)[0]).toMatchObject({ status: "failed" });
+    const avisos = () => t.notifier.notices.filter((n) => n.includes("falha definitiva"));
+    expect(avisos()).toHaveLength(1);
+    expect(avisos()[0]).toContain("LinkedIn");
+    expect(avisos()[0]).toContain("recusou o texto");
+    await app.releaseDue();
+    expect(avisos()).toHaveLength(1);
+  });
+
+  it("falha definitiva no approve também avisa", async () => {
+    const t = setup({ profile: { destinations: [DEST("linkedin")] } as never });
+    const item = await pendingItem(t, "post que falha no approve");
+    const pub = new ScriptedPublisher(() => {
+      throw new PublishError("Buffer: recusa definitiva no approve", { fatal: true });
+    });
+    const out = await appWith(t, pub).approve(item.id);
+    expect(out[0]).toMatchObject({ kind: "failed" });
+    expect(t.store.publicationsOf(item.id)[0]).toMatchObject({ status: "failed" });
+    expect(t.notifier.notices.filter((n) => n.includes("falha definitiva"))).toHaveLength(1);
+  });
+
   it("sucesso depois do hold limpa o kv e publica", async () => {
     const t = setup({ profile: { destinations: [DEST("linkedin")] } as never });
     const a = await queued(t, "post que espera o hold");

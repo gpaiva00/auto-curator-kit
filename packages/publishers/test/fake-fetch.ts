@@ -40,7 +40,9 @@ export function bufferRoute(opts: {
       const org = req.body.variables.organizationId as string;
       return json({ data: { channels: opts.channels?.[org] ?? [] } });
     }
-    const input = req.body.variables.input;
+    const input = req.body.variables?.input;
+    // Consultas sem variáveis (ex.: contagem da fila) não são createPost.
+    if (!input) return json({ data: {} });
     const out = opts.createPost ? opts.createPost(input) : { post: { id: "p1" } };
     if (out instanceof Response) return out;
     return json({ data: { createPost: out } });

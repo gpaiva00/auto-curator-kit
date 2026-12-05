@@ -26,6 +26,10 @@ const DEFAULT_RETRY_AFTER_SEC = 900;
  * O que sobrar continua no ciclo seguinte, a partir do cursor salvo.
  */
 const MAX_STATUS_PAGES_PER_CYCLE = 3;
+/** Plano Free: 10 posts agendados por canal (lido antes do createPost). */
+export const MAX_SCHEDULED_PER_CHANNEL = 10;
+/** O kit deixa 1 vaga livre para a esteira, que usa o mesmo canal do LinkedIn. */
+const KIT_SCHEDULED_LIMIT = MAX_SCHEDULED_PER_CHANNEL - 1;
 
 const CREATE_POST = `
 mutation CreatePost($input: CreatePostInput!) {
@@ -110,6 +114,11 @@ export class BufferPublisher implements Publisher {
       throw new PublishError("Buffer: TikTok exige um vídeo anexado, e nenhum vídeo compatível foi enviado.");
     }
     const channelId = await this.channelFor(platform);
+    // Confere a fila do canal antes de criar (e de subir mídia): a esteira usa o mesmo canal.
+    const scheduled = await this.scheduledCount(channelId);
+    if (scheduled >= KIT_SCHEDULED_LIMIT) {
+      throw new PublishError(`Buffer: fila do canal cheia (${scheduled} de ${MAX_SCHEDULED_PER_CHANNEL} agendados; o kit deixa 1 vaga livre). Nada foi criado.`, { limitReached: true });
+    }
 
     const assets: BufferAsset[] = [];
     for (const m of plan.attach) {
@@ -284,10 +293,24 @@ export class BufferPublisher implements Publisher {
     }
   }
 
+  /** Posts agendados no canal, somando as organizações da conta. Custa uma leitura por organização (1 típica). */
+  private async scheduledCount(channelId: string): Promise<number> {
+    let total = 0;
+    const orgs = await this.organizations();
+    // Sem organização legível não dá para contar; o próprio Buffer ainda recusa acima de 10.
+    if (!orgs.length) return 0;
+    for (const orgId of orgs) {
+      const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { channelIds: [${JSON.stringify(channelId)}], status: [scheduled] } }, first: ${MAX_SCHEDULED_PER_CHANNEL}) { edges { node { id } } } }`;
+      const data = await this.gql<{ posts?: { edges?: { node?: { id?: string } }[] } }>(q);
+      total += data.posts?.edges?.length ?? 0;
+    }
+    return total;
+  }
+
   private async organizations(): Promise<string[]> {
     if (this.orgsCache) return this.orgsCache;
-    const data = await this.gql<{ account: { organizations: { id: string }[] } }>(ORGANIZATIONS);
-    this.orgsCache = data.account.organizations.map((o) => o.id);
+    const data = await this.gql<{ account?: { organizations?: { id: string }[] } }>(ORGANIZATIONS);
+    this.orgsCache = data.account?.organizations?.map((o) => o.id) ?? [];
     return this.orgsCache;
   }
 
@@ -337,10 +360,10 @@ export class BufferPublisher implements Publisher {
   private async discover(platform: string): Promise<string> {
     const service = SERVICE_ALIAS[platform] ?? platform;
     const env = channelEnvName(platform);
-    const orgs = await this.gql<{ account: { organizations: { id: string }[] } }>(ORGANIZATIONS);
+    const orgs = await this.organizations();
     const matches: BufferChannel[] = [];
-    for (const org of orgs.account.organizations) {
-      const r = await this.gql<{ channels: BufferChannel[] }>(CHANNELS, { organizationId: org.id });
+    for (const orgId of orgs) {
+      const r = await this.gql<{ channels: BufferChannel[] }>(CHANNELS, { organizationId: orgId });
       for (const c of r.channels) {
         if ((c.service ?? "").toLowerCase() === service && !c.isDisconnected) matches.push(c);
       }
