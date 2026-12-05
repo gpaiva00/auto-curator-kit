@@ -95,6 +95,8 @@ export class BufferPublisher implements Publisher {
   private batchCache?: { at: number; statuses: Map<string, string>; publishedAt: Map<string, string> };
   /** Cursor por organização para retomar a paginação no próximo ciclo (o que sobrou do teto de páginas). */
   private batchCursors = new Map<string, string>();
+  /** Aviso de fallback do count da fila já dado nesta instância (sem stack trace). */
+  private queueFallbackWarned = false;
   private readonly f: typeof fetch;
 
   constructor(private readonly o: BufferPublisherOptions) {
@@ -295,16 +297,26 @@ export class BufferPublisher implements Publisher {
 
   /** Posts agendados no canal, somando as organizações da conta. Custa uma leitura por organização (1 típica). */
   private async scheduledCount(channelId: string): Promise<number> {
-    let total = 0;
-    const orgs = await this.organizations();
-    // Sem organização legível não dá para contar; o próprio Buffer ainda recusa acima de 10.
-    if (!orgs.length) return 0;
-    for (const orgId of orgs) {
-      const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { channelIds: [${JSON.stringify(channelId)}], status: [scheduled] } }, first: ${MAX_SCHEDULED_PER_CHANNEL}) { edges { node { id } } } }`;
-      const data = await this.gql<{ posts?: { edges?: { node?: { id?: string } }[] } }>(q);
-      total += data.posts?.edges?.length ?? 0;
+    try {
+      let total = 0;
+      const orgs = await this.organizations();
+      // Conta vazia é válida: não há onde contar, e o próprio Buffer ainda recusa acima de 10.
+      if (!orgs.length) return 0;
+      for (const orgId of orgs) {
+        const q = `query { posts(input: { organizationId: ${JSON.stringify(orgId)}, filter: { channelIds: [${JSON.stringify(channelId)}], status: [scheduled] } }, first: ${MAX_SCHEDULED_PER_CHANNEL}) { edges { node { id } } } }`;
+        const data = await this.gql<{ posts?: { edges?: { node?: { id?: string } }[] } }>(q);
+        total += data.posts?.edges?.length ?? 0;
+      }
+      return total;
+    } catch (e) {
+      // 429 é da conta: não engole, para o app respeitar o retry-after e não publicar agora.
+      if (e instanceof PublishError && e.opts.retryAfterSec !== undefined) throw e;
+      if (!this.queueFallbackWarned) {
+        this.queueFallbackWarned = true;
+        console.warn("[buffer] não consegui contar a fila do canal; seguindo e deixando o limite do Buffer como proteção");
+      }
+      return 0;
     }
-    return total;
   }
 
   private async organizations(): Promise<string[]> {
