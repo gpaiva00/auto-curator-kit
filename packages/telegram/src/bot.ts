@@ -361,7 +361,7 @@ export class TelegramBot implements Notifier {
         if (r.code === "few_sources") return void (await this.reply(chat, S.pautaFewSources(topic)));
         return void (await this.reply(chat, S.pautaFailed(r.error ?? "motivo desconhecido")));
       }
-      await this.reply(chat, S.pautaAdded(topic, r.sources ?? 0));
+      await this.reply(chat, r.degraded ? S.pautaAddedDegraded(topic, r.sources ?? 0) : S.pautaAdded(topic, r.sources ?? 0));
       await this.d.actions.runPipeline();
     });
   }
