@@ -1,6 +1,6 @@
 import { charCount, destinationMaxChars, errMsg, silentLogger, composeText, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
 import { TelegramApi, TelegramError, type InlineKeyboard, type Update } from "./api.js";
-import { BOT_COMMANDS, menuCommands, resolveCommand, type CommandName } from "./commands.js";
+import { BOT_COMMANDS, menuCommands, mergeCommands, resolveCommand, type CallbackContext, type CommandContext, type CommandName, type PlainTextHandler, type PluginCommand } from "./commands.js";
 import { approvalKeyboard, manualKeyboard, parseCallback, reasonsKeyboard } from "./keyboards.js";
 import { agendaText, approvalText, configText, finalText, helpText, outcomeText, pendingText, postLabel, queueText, statusText, platformName } from "./messages.js";
 import { S } from "./strings.js";
@@ -30,6 +30,12 @@ export interface BotDeps {
   ui: ApprovalUiConfig;
   logger?: Logger;
   sleep?: (ms: number) => Promise<void>;
+  /** Project commands/callbacks; a command with a built-in name replaces it. */
+  commands?: Record<string, PluginCommand>;
+  /** Project hook for a plain text reply (e.g. the text of an edit awaiting input). */
+  plainText?: PlainTextHandler;
+  env?: NodeJS.ProcessEnv;
+  dataDir?: string;
 }
 
 const QUEUE_STATUSES: Status[] = ["new", "scored", "curated", "ready", "pending_approval", "approved"];
@@ -180,7 +186,7 @@ export class TelegramBot implements Notifier {
     this.abort = new AbortController();
     const { signal } = this.abort;
     try {
-      await this.d.api.setMyCommands(menuCommands());
+      await this.d.api.setMyCommands(menuCommands(this.d.commands));
     } catch (e) {
       this.log.warn(`setMyCommands failed: ${errMsg(e)}`);
     }
@@ -249,7 +255,7 @@ export class TelegramBot implements Notifier {
     }
     try {
       if (u.callback_query) await this.onCallback(u.callback_query, chat);
-      else if (u.message?.text) await this.onText(u.message.text, chat);
+      else if (u.message?.text || u.message?.caption) await this.onText(u.message, chat);
     } catch (e) {
       this.log.error(`update handler failed: ${errMsg(e)}`);
       await this.reply(chat, S.error(errMsg(e))).catch(() => {});
@@ -258,8 +264,8 @@ export class TelegramBot implements Notifier {
 
   // ------------------------------------------------------------------ text
 
-  private async onText(text: string, chat: string): Promise<void> {
-    const t = text.trim();
+  private async onText(message: NonNullable<Update["message"]>, chat: string): Promise<void> {
+    const t = (message.text ?? message.caption ?? "").trim();
     const awaiting = this.d.store.kvGet(KV_AWAIT);
     // "/igual" is the answer to a pending "refazer", not a command
     if (awaiting?.startsWith("regen:") && /^\/igual(@\w+)?$/i.test(t)) return this.onAwaited(awaiting, "", chat);
@@ -267,12 +273,18 @@ export class TelegramBot implements Notifier {
     const m = /^\/([A-Za-z_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/.exec(t);
     if (m) {
       if (awaiting) this.d.store.kvDel(KV_AWAIT); // any command cancels the pending input
+      const plugin = this.pluginFor(m[1]!);
+      if (plugin) return this.runPlugin(plugin, (m[2] ?? "").trim(), chat, message);
       const cmd = resolveCommand(m[1]!);
       if (!cmd) return void (await this.reply(chat, S.unknownCommand));
       return this.onCommand(cmd, (m[2] ?? "").trim(), chat, !!awaiting);
     }
     if (t.startsWith("/")) return void (await this.reply(chat, S.unknownCommand));
     if (awaiting) return this.onAwaited(awaiting, t, chat);
+    if (this.d.plainText) {
+      const handled = await this.d.plainText({ ...this.pluginContext(chat, t, message), text: t });
+      if (handled) return;
+    }
     if (URL_ONLY.test(t)) return this.cmdAdd(t, chat);
     await this.reply(chat, S.notUnderstood);
   }
@@ -336,8 +348,43 @@ export class TelegramBot implements Notifier {
       case "cancelar":
         return void (await this.reply(chat, hadAwait ? S.cancelled : S.nothingToCancel));
       case "ajuda":
-        return void (await this.reply(chat, helpText()));
+        return void (await this.reply(chat, helpText(mergeCommands(this.d.commands))));
     }
+  }
+
+  private pluginFor(word: string): PluginCommand | undefined {
+    const w = word.toLowerCase();
+    for (const [name, c] of Object.entries(this.d.commands ?? {})) {
+      if (name.toLowerCase() === w || (c.aliases ?? []).some((a) => a.toLowerCase() === w)) return c;
+    }
+    return undefined;
+  }
+
+  private pluginContext(chat: string, args: string, message?: Update["message"]): CommandContext {
+    return {
+      chatId: chat,
+      args,
+      message,
+      api: this.d.api,
+      store: this.d.store,
+      env: this.d.env ?? process.env,
+      dataDir: this.d.dataDir ?? "",
+      logger: this.log,
+      reply: (text) => this.reply(chat, text),
+      replyWithKeyboard: (text, keyboard) => this.d.api.sendMessage(chat, text, { reply_markup: { inline_keyboard: keyboard } }),
+    };
+  }
+
+  private async runPlugin(plugin: PluginCommand, args: string, chat: string, message?: Update["message"]): Promise<void> {
+    await plugin.handler(this.pluginContext(chat, args, message));
+  }
+
+  private pluginCallbackFor(data: string | undefined): PluginCommand | undefined {
+    if (!data) return undefined;
+    for (const c of Object.values(this.d.commands ?? {})) {
+      if (c.callbackPrefix && data.startsWith(c.callbackPrefix) && c.onCallback) return c;
+    }
+    return undefined;
   }
 
   private async cmdAdd(input: string, chat: string): Promise<void> {
@@ -408,6 +455,27 @@ export class TelegramBot implements Notifier {
   }
 
   private async onCallback(q: CallbackQuery, chat: string): Promise<void> {
+    const custom = this.pluginCallbackFor(q.data);
+    if (custom) {
+      await this.ack(q.id);
+      const mid = q.message?.message_id;
+      const ctx: CallbackContext = {
+        ...this.pluginContext(chat, ""),
+        data: q.data ?? "",
+        messageId: mid,
+        answer: async (text) => {
+          try {
+            await this.d.api.answerCallbackQuery(q.id, text);
+          } catch {
+            // cosmetic: a stale query must not fail the action
+          }
+        },
+        editKeyboard: async (keyboard) => {
+          if (mid) await this.d.api.setInlineKeyboard(chat, mid, keyboard).catch(() => undefined);
+        },
+      };
+      return custom.onCallback!(ctx);
+    }
     const cb = parseCallback(q.data);
     if (!cb) return void (await this.ack(q.id, S.toastInvalid));
     const { act, id, arg } = cb;

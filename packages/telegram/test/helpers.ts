@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_REJECT_REASONS, SETTINGS, type SettingView, type ApprovalUiConfig, type BotActions, type Destination, type Draft, type DestinationOutcome, type Item, type Publication, type Status, type StatusSnapshot, type StorePort } from "@auto-curator/contracts";
-import { TelegramApi, TelegramBot } from "../src/index.js";
+import { TelegramApi, TelegramBot, type PluginCommand } from "../src/index.js";
 
 export interface Call {
   method: string;
@@ -229,12 +229,12 @@ export class FakeActions implements BotActions {
   }
 }
 
-export function setup(opts: { chats?: string[]; users?: string[]; uiOver?: Partial<ApprovalUiConfig> } = {}) {
+export function setup(opts: { chats?: string[]; users?: string[]; uiOver?: Partial<ApprovalUiConfig>; commands?: Record<string, PluginCommand>; plainText?: (ctx: any) => Promise<boolean>; env?: NodeJS.ProcessEnv; dataDir?: string } = {}) {
   const net = fakeFetch();
   const store = new FakeStore();
   const actions = new FakeActions(store);
   const api = new TelegramApi("TOKEN", net.f);
-  const bot = new TelegramBot({ api, allowedChatIds: opts.chats ?? ["1"], allowedUserIds: opts.users, store, actions, ui: ui(opts.uiOver), sleep: async () => {} });
+  const bot = new TelegramBot({ api, allowedChatIds: opts.chats ?? ["1"], allowedUserIds: opts.users, store, actions, ui: ui(opts.uiOver), sleep: async () => {}, commands: opts.commands, plainText: opts.plainText, env: opts.env, dataDir: opts.dataDir });
   // long actions run detached from the poll loop: settle so assertions see their effects
   const text = async (t: string, chat = 1) => {
     await bot.handleUpdate({ update_id: 1, message: { message_id: 1, chat: { id: chat }, text: t } });

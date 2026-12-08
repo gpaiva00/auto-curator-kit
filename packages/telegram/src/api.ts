@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { safeTruncate, toWellFormedText } from "./safeText.js";
 
@@ -20,7 +20,15 @@ export type InlineKeyboard = InlineButton[][];
 
 export interface Update {
   update_id: number;
-  message?: { message_id: number; chat: { id: number | string }; from?: { id: number | string }; text?: string };
+  message?: {
+    message_id: number;
+    chat: { id: number | string };
+    from?: { id: number | string };
+    text?: string;
+    caption?: string;
+    photo?: { file_id: string; width: number; height: number; file_size?: number }[];
+    document?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
+  };
   callback_query?: { id: string; data?: string; from?: { id: number | string }; message?: { message_id: number; chat: { id: number | string } } };
 }
 
@@ -154,6 +162,18 @@ export class TelegramApi {
   /** Deletes up to 100 messages at once (the bot can only delete its own messages younger than 48h). */
   async deleteMessages(chatId: string, ids: number[]) {
     for (let i = 0; i < ids.length; i += 100) await this.call("deleteMessages", { chat_id: chatId, message_ids: ids.slice(i, i + 100) });
+  }
+
+  /** Metadata of an uploaded file (photo/document) the user sent; pair with downloadFile. */
+  getFile(fileId: string) {
+    return this.call<{ file_id: string; file_path?: string; file_size?: number }>("getFile", { file_id: fileId });
+  }
+
+  /** Downloads a file returned by getFile into `dest`. The token stays inside this class. */
+  async downloadFile(filePath: string, dest: string): Promise<void> {
+    const res = await this.f(`${this.base}/file/bot${this.token}/${filePath}`, { signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) throw new TelegramError(`Falha ao baixar o arquivo do Telegram (HTTP ${res.status})`, res.status);
+    await writeFile(dest, Buffer.from(await res.arrayBuffer()));
   }
 
   setInlineKeyboard(chatId: string, messageId: number, rows: InlineKeyboard) {
