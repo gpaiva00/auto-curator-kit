@@ -49,6 +49,9 @@
         "@auto-curator/contracts": "workspace:*",
         "zod": "^3.25.0",
       },
+      "devDependencies": {
+        "@auto-curator/media": "workspace:*",
+      },
     },
     "packages/media": {
       "name": "@auto-curator/media",

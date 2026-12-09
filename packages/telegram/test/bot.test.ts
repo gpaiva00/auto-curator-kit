@@ -44,6 +44,101 @@ describe("access and polling", () => {
   });
 });
 
+describe("plugin commands", () => {
+  const plugin = () => {
+    const seen: string[] = [];
+    const commands = {
+      fila: {
+        description: "Peças que esperam decisão",
+        args: "",
+        aliases: ["pecas"],
+        callbackPrefix: "proj:",
+        handler: async (ctx: any) => {
+          seen.push(`cmd:${ctx.args}:${ctx.chatId}:${ctx.dataDir}`);
+          await ctx.replyWithKeyboard("Peças (0)", [[{ text: "Aprovar", callback_data: "proj:a:p1" }]]);
+        },
+        onCallback: async (ctx: any) => {
+          seen.push(`cb:${ctx.data}:${ctx.messageId}`);
+          await ctx.reply("ok");
+        },
+      },
+    };
+    return { commands, seen };
+  };
+
+  it("a plugin command replaces the built-in /fila, keeps its aliases and shows the new help/menu", async () => {
+    const p = plugin();
+    const t = setup({ commands: p.commands, dataDir: "/dados" });
+    await t.text("/fila");
+    expect(t.sent().at(-1)).toBe("Peças (0)");
+    expect(p.seen).toEqual(["cmd::1:/dados"]);
+    await t.text("/pecas");
+    expect(p.seen).toHaveLength(2);
+    await t.text("/ajuda");
+    expect(t.sent().at(-1)).toContain("/fila — Peças que esperam decisão");
+    const kb = t.net.of("sendMessage").find((c) => c.body.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data === "proj:a:p1")!.body.reply_markup.inline_keyboard;
+    expect(kb[0][0].callback_data).toBe("proj:a:p1");
+  });
+
+  it("lets a plugin claim a plain text reply (edit awaiting input)", async () => {
+    const t = setup({
+      plainText: async (ctx) => {
+        if (!ctx.text.startsWith("novo:")) return false;
+        await ctx.reply(`editado:${ctx.text.slice(5)}`);
+        return true;
+      },
+    });
+    await t.text("novo: texto");
+    expect(t.sent().at(-1)).toBe("editado: texto");
+    await t.text("outra coisa");
+    expect(t.sent().at(-1)).toContain("Não entendi");
+  });
+
+  it("delivers the original message (photo + caption) to the plugin", async () => {
+    const t = setup({
+      commands: {
+        ideia: {
+          description: "Nova ideia",
+          handler: async (ctx) => {
+            await ctx.reply(`${ctx.args}|${ctx.message?.photo?.[0]?.file_id ?? "sem-foto"}`);
+          },
+        },
+      },
+    });
+    await t.bot.handleUpdate({ update_id: 3, message: { message_id: 9, chat: { id: 1 }, caption: "/ideia uma foto", photo: [{ file_id: "F1", width: 100, height: 100 }] } });
+    expect(t.sent().at(-1)).toBe("uma foto|F1");
+  });
+
+  it("routes the plugin callback prefix without touching the item actions", async () => {
+    const p = plugin();
+    const t = setup({ commands: p.commands });
+    await t.press("proj:a:p1", 1, 77);
+    expect(p.seen).toEqual(["cb:proj:a:p1:77"]);
+    expect(t.sent().at(-1)).toBe("ok");
+    expect(t.actions.log).toEqual([]);
+  });
+
+  it("dispatches a plugin command with a digit in the name (/v2)", async () => {
+    const seen: string[] = [];
+    const t = setup({
+      commands: {
+        v2: {
+          description: "Versão 2",
+          handler: async (ctx) => {
+            seen.push(ctx.args);
+            await ctx.reply("v2 ok");
+          },
+        },
+      },
+    });
+    await t.text("/v2 agora");
+    expect(t.sent().at(-1)).toBe("v2 ok");
+    expect(seen).toEqual(["agora"]);
+    await t.text("/ajuda");
+    expect(t.sent().at(-1)).toContain("/v2 — Versão 2");
+  });
+});
+
 describe("commands and aliases", () => {
   const cases: [string, string][] = [
     ["/ler", "Li 3 fontes"],

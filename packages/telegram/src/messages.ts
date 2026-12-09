@@ -1,5 +1,5 @@
 import { charCount, composeText, destinationMaxChars, type ApprovalUiConfig, type DestinationOutcome, type Item, type PreparedMedia, type SettingView, type StatusSnapshot } from "@auto-curator/contracts";
-import { BOT_COMMANDS } from "./commands.js";
+import { BOT_COMMANDS, type CommandSpec } from "./commands.js";
 import { S } from "./strings.js";
 import { safeTruncate } from "./safeText.js";
 
@@ -143,9 +143,9 @@ export function configText(views: SettingView[]): string {
   );
 }
 
-export function helpText(): string {
+export function helpText(commands: readonly CommandSpec[] = BOT_COMMANDS): string {
   return block(
     S.helpTitle,
-    bullets(BOT_COMMANDS.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""} — ${c.description}${c.aliases.length ? ` (${c.aliases.map((a) => `/${a}`).join(", ")})` : ""}`)),
+    bullets(commands.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""} — ${c.description}${c.aliases.length ? ` (${c.aliases.map((a) => `/${a}`).join(", ")})` : ""}`)),
   );
 }

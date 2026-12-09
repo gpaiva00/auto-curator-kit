@@ -124,7 +124,7 @@ export function buildRuntime(profileDir: string, env: NodeJS.ProcessEnv, opts: B
     if (opts.withTelegram) {
       // as variáveis do Telegram já foram conferidas em resolveParts
       const token = env.TELEGRAM_BOT_TOKEN?.trim() as string;
-      bot = new TelegramBot({ api: new TelegramApi(token, opts.telegramFetch), allowedChatIds: parseChatIds(env), allowedUserIds: parseUserIds(env), store, actions: app, ui: uiConfig(bundle, parts.noMediaHost), logger });
+      bot = new TelegramBot({ api: new TelegramApi(token, opts.telegramFetch), allowedChatIds: parseChatIds(env), allowedUserIds: parseUserIds(env), store, actions: app, ui: uiConfig(bundle, parts.noMediaHost), logger, commands: opts.plugins?.commands, plainText: opts.plugins?.plainText, env, dataDir: bundle.dataDir });
     }
 
     return { bundle, store, llm, prompts, veto, sources, preparer, publishers, app, bot, logger, env, close: () => store.close() };

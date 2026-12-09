@@ -4,13 +4,14 @@ import { join } from "node:path";
 import { resolveRoleChain, type ProfileBundle } from "@auto-curator/engine";
 import { createBufferFromEnv, createMediaHostFromEnv } from "@auto-curator/publishers";
 import { createSource, sourceTable, type SourceEntry } from "@auto-curator/sources";
+import { validatePluginCommands } from "@auto-curator/telegram";
 import type { KitPlugins } from "./plugins.js";
 
 /**
  * "profile": perfil e formato; "source": tipos e opções das fontes; "publisher": ids de destino;
  * "host": host de mídia; "env-*": variável de ambiente exigida pela parte ligada (o doctor já mostra essas).
  */
-export type IssueKind = "profile" | "source" | "publisher" | "host" | "env-models" | "env-telegram" | "env-buffer" | "env-host";
+export type IssueKind = "profile" | "source" | "publisher" | "host" | "commands" | "env-models" | "env-telegram" | "env-buffer" | "env-host";
 
 export interface ConfigIssue {
   level: "error" | "warning";
@@ -81,6 +82,9 @@ export function resolveParts(bundle: ProfileBundle, env: NodeJS.ProcessEnv, opts
   }
 
   profile.sources.forEach((cfg, i) => issues.push(...checkSourceEntry(cfg, i, env, table)));
+
+  // comandos de plugin: nome fora do formato do Telegram ou colisão de nome/alias param o build antes do bot subir.
+  for (const text of validatePluginCommands(plugins?.commands ?? {})) issues.push({ level: "error", kind: "commands", text });
 
   const noMediaHost: string[] = [];
   profile.destinations.forEach((d, i) => {
