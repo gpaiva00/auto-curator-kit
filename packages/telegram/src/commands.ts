@@ -66,6 +66,13 @@ export interface PlainTextContext extends CommandContext {
   text: string;
 }
 
+/**
+ * Foto ou documento enviado sem legenda. O kit não entrega essa mensagem a nenhum comando
+ * (não há texto para casar com "/comando"), então um plugin que aceita mídia declara aqui
+ * como avisar o usuário. Retorne true quando tratou a mensagem.
+ */
+export type MediaHandler = (ctx: CommandContext) => Promise<boolean>;
+
 /** Project hook for a plain text reply (an edit awaiting input). Return true when it handled the message. */
 export type PlainTextHandler = (ctx: PlainTextContext) => Promise<boolean>;
 

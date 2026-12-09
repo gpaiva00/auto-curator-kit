@@ -1,6 +1,6 @@
 import { charCount, destinationMaxChars, errMsg, silentLogger, composeText, type ApprovalUiConfig, type BotActions, type Draft, type Item, type PreparedMedia, type Logger, type Notifier, type Status, type StorePort } from "@auto-curator/contracts";
 import { TelegramApi, TelegramError, type InlineKeyboard, type Update } from "./api.js";
-import { BOT_COMMANDS, menuCommands, mergeCommands, resolveCommand, type CallbackContext, type CommandContext, type CommandName, type PlainTextHandler, type PluginCommand } from "./commands.js";
+import { BOT_COMMANDS, menuCommands, mergeCommands, resolveCommand, type CallbackContext, type CommandContext, type CommandName, type MediaHandler, type PlainTextHandler, type PluginCommand } from "./commands.js";
 import { approvalKeyboard, manualKeyboard, parseCallback, reasonsKeyboard } from "./keyboards.js";
 import { agendaText, approvalText, configText, finalText, helpText, outcomeText, pendingText, postLabel, queueText, statusText, platformName } from "./messages.js";
 import { S } from "./strings.js";
@@ -34,6 +34,8 @@ export interface BotDeps {
   commands?: Record<string, PluginCommand>;
   /** Project hook for a plain text reply (e.g. the text of an edit awaiting input). */
   plainText?: PlainTextHandler;
+  /** Project hook for a photo/document sent without a caption (commands never see it). */
+  mediaOnly?: MediaHandler;
   env?: NodeJS.ProcessEnv;
   dataDir?: string;
 }
@@ -256,6 +258,7 @@ export class TelegramBot implements Notifier {
     try {
       if (u.callback_query) await this.onCallback(u.callback_query, chat);
       else if (u.message?.text || u.message?.caption) await this.onText(u.message, chat);
+      else if (u.message?.photo || u.message?.document) await this.onMedia(u.message, chat);
     } catch (e) {
       this.log.error(`update handler failed: ${errMsg(e)}`);
       await this.reply(chat, S.error(errMsg(e))).catch(() => {});
@@ -287,6 +290,12 @@ export class TelegramBot implements Notifier {
     }
     if (URL_ONLY.test(t)) return this.cmdAdd(t, chat);
     await this.reply(chat, S.notUnderstood);
+  }
+
+  /** Foto/documento sem legenda: sem comando para casar, só o plugin pode explicar o formato certo. */
+  private async onMedia(message: NonNullable<Update["message"]>, chat: string): Promise<void> {
+    const handled = this.d.mediaOnly ? await this.d.mediaOnly(this.pluginContext(chat, "", message)) : false;
+    if (!handled) await this.reply(chat, S.notUnderstood);
   }
 
   private async onCommand(cmd: CommandName, arg: string, chat: string, hadAwait: boolean): Promise<void> {

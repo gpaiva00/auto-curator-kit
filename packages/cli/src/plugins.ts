@@ -1,6 +1,6 @@
 import type { MediaHost, Publisher } from "@auto-curator/contracts";
 import type { SourcePlugin } from "@auto-curator/sources";
-import type { PlainTextHandler, PluginCommand } from "@auto-curator/telegram";
+import type { MediaHandler, PlainTextHandler, PluginCommand } from "@auto-curator/telegram";
 
 /**
  * Pontos de extensão do projeto (seção 3). Sem registro global obrigatório.
@@ -39,4 +39,6 @@ export interface KitPlugins {
   commands?: Record<string, PluginCommand>;
   /** Handler for a plain text reply (e.g. the new text of an edit awaiting input). */
   plainText?: PlainTextHandler;
+  /** Handler for a photo/document sent without a caption; return true when it replied. */
+  mediaOnly?: MediaHandler;
 }
