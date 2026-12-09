@@ -176,13 +176,18 @@ const plugins: KitPlugins = {
     await ctx.reply(`anotado: ${ctx.text.slice(4)}`);
     return true;
   },
+  mediaOnly: async (ctx) => {
+    if (!ctx.message?.photo) return false;
+    await ctx.reply("mande a legenda com /proj");
+    return true;
+  },
 };
 ```
 
 - `commands` joins the menu, `/ajuda` and dispatch. A name or alias cannot collide with the kit or another plugin; the build fails early and `doctor` shows it. A plugin name equal to a kit command replaces it on purpose. Names follow Telegram: 1 to 32 characters, lowercase letters, digits and `_`.
 - `callbackPrefix` is mandatory when the command has buttons, and must end with `:`: 2 to 32 characters, lowercase letters, digits, `_` and `-` before the colon. The plugin callback is checked before the kit buttons, which use `ato|id` (`a`, `r`, `rj`, `b`, `eb`, `eh`, `rg`, `p`, `ca`). A short prefix like `a` would hijack Approve, so the guard rejects it at build time. Duplicate prefixes across plugins are also rejected.
 - `plainText` receives a message that is not a command, but only when no input is pending: while `tg_await` waits for an answer, the pending flow consumes the text first.
-- A photo or document without a caption never reaches a plugin, because there is no text to dispatch. Put the command in the caption.
+- `mediaOnly` is optional and runs only when the message has neither text nor caption, that is, a photo or document sent alone. Return `true` after handling it; return `false` to fall back to the standard not-understood reply. A photo or document with a caption goes through the text path, so a command that carries an image belongs in the caption.
 
 ## Per-destination limits and daily cap
 
