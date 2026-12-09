@@ -109,6 +109,27 @@ describe("plugin commands", () => {
     expect(t.sent().at(-1)).toBe("uma foto|F1");
   });
 
+  it("delivers a photo without caption to the mediaOnly hook and falls back to notUnderstood", async () => {
+    const seen: string[] = [];
+    const t = setup({
+      mediaOnly: async (ctx) => {
+        seen.push(ctx.message?.photo?.[0]?.file_id ?? "sem-foto");
+        if (ctx.message?.photo) {
+          await ctx.reply("mande a legenda com /ideia");
+          return true;
+        }
+        return false;
+      },
+    });
+    await t.bot.handleUpdate({ update_id: 4, message: { message_id: 10, chat: { id: 1 }, photo: [{ file_id: "F2", width: 100, height: 100 }] } });
+    expect(seen).toEqual(["F2"]);
+    expect(t.sent().at(-1)).toBe("mande a legenda com /ideia");
+
+    await t.bot.handleUpdate({ update_id: 5, message: { message_id: 11, chat: { id: 1 }, document: { file_id: "D1", mime_type: "application/pdf" } } });
+    expect(seen).toEqual(["F2", "sem-foto"]);
+    expect(t.sent().at(-1)).toContain("Não entendi");
+  });
+
   it("routes the plugin callback prefix without touching the item actions", async () => {
     const p = plugin();
     const t = setup({ commands: p.commands });

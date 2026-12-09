@@ -1,6 +1,6 @@
 export { run, COMMANDS, HELP, type RunOptions } from "./main.js";
 export { type KitPlugins } from "./plugins.js";
-export { type PluginCommand, type CommandContext as KitCommandContext, type CallbackContext as KitCallbackContext, type PlainTextHandler as KitPlainTextHandler, type PlainTextContext as KitPlainTextContext } from "@auto-curator/telegram";
+export { type PluginCommand, type CommandContext as KitCommandContext, type CallbackContext as KitCallbackContext, type PlainTextHandler as KitPlainTextHandler, type PlainTextContext as KitPlainTextContext, type MediaHandler as KitMediaHandler } from "@auto-curator/telegram";
 export { resolveParts, type ConfigIssue, type RuntimeParts } from "./checks.js";
 export { parseCommandLine } from "./args.js";
 export { resolveProfile, listProfileIds, defaultProfilesRoot } from "./profile.js";
