@@ -83,6 +83,13 @@ export interface PluginCommand {
 export const COMMAND_WORD = /^[a-z0-9_]{1,32}$/;
 
 /**
+ * Prefixo de callback de plugin: 2 a 32 caracteres, termina em ":" e só usa minúsculas,
+ * dígitos, "_" e "-" antes dos dois pontos. O ":" é o que separa o callback do plugin dos
+ * botões do kit, que usam ato|id (a, r, rj, b, eb, eh, rg, p, ca).
+ */
+export const CALLBACK_PREFIX = /^[a-z0-9_-]{1,31}:$/;
+
+/**
  * Recusa, antes do bot subir, o que quebraria o menu, a ajuda ou o dispatch:
  * nome de comando fora do formato do Telegram, e nome ou alias de plugin que colide com
  * um nome ou alias do kit ou com outro plugin. Um nome de plugin igual a um comando do kit
@@ -98,10 +105,22 @@ export function validatePluginCommands(custom: Record<string, PluginCommand> = {
   }
   // palavra de plugin já usada -> dono para a mensagem de erro
   const used = new Map<string, string>();
+  // prefixo de callback já usado -> dono para a mensagem de erro
+  const prefixes = new Map<string, string>();
 
   for (const [name, cmd] of Object.entries(custom)) {
     if (!COMMAND_WORD.test(name)) {
       errors.push(`plugins.commands: o nome "${name}" é inválido (use de 1 a 32 caracteres: minúsculas, dígitos e _).`);
+    }
+    if (cmd.callbackPrefix !== undefined) {
+      const prefix = String(cmd.callbackPrefix);
+      if (!CALLBACK_PREFIX.test(prefix)) {
+        errors.push(`plugins.commands: o callbackPrefix "${prefix}" do comando "${name}" é inválido (precisa terminar em dois pontos: de 2 a 32 caracteres, minúsculas, dígitos, _ e - antes do ":").`);
+      } else {
+        const owner = prefixes.get(prefix);
+        if (owner) errors.push(`plugins.commands: o callbackPrefix "${prefix}" do comando "${name}" colide com o callbackPrefix do comando "${owner}"; escolha outro prefixo.`);
+        else prefixes.set(prefix, name);
+      }
     }
     const aliases = cmd.aliases ?? [];
     for (const alias of aliases) {

@@ -154,6 +154,36 @@ Each post arrives before anything is published, with the prepared media and the 
 - **Redo** asks the Curator for an instruction, or `/igual` to try again.
 - For manual destinations, approval sends the final media and the text to copy, with the **Abrir** (Open, if there is a `composeUrl`) and **Publiquei** (Published) buttons.
 
+## Extension points for project code
+
+Project code plugs into the engine through the `KitPlugins` object passed to `wire` (see `packages/cli/src/plugins.ts`). No global registry is required.
+
+```ts
+import type { KitPlugins } from "@auto-curator/cli";
+
+const plugins: KitPlugins = {
+  commands: {
+    proj: {
+      description: "Lists the project items",
+      args: "[filtro]",
+      callbackPrefix: "proj:",
+      handler: async (ctx) => { await ctx.reply(`itens: ${ctx.args || "todos"}`); },
+      onCallback: async (ctx) => { await ctx.reply(`toque: ${ctx.data}`); },
+    },
+  },
+  plainText: async (ctx) => {
+    if (!ctx.text.startsWith("obs:")) return false;
+    await ctx.reply(`anotado: ${ctx.text.slice(4)}`);
+    return true;
+  },
+};
+```
+
+- `commands` joins the menu, `/ajuda` and dispatch. A name or alias cannot collide with the kit or another plugin; the build fails early and `doctor` shows it. A plugin name equal to a kit command replaces it on purpose. Names follow Telegram: 1 to 32 characters, lowercase letters, digits and `_`.
+- `callbackPrefix` is mandatory when the command has buttons, and must end with `:`: 2 to 32 characters, lowercase letters, digits, `_` and `-` before the colon. The plugin callback is checked before the kit buttons, which use `ato|id` (`a`, `r`, `rj`, `b`, `eb`, `eh`, `rg`, `p`, `ca`). A short prefix like `a` would hijack Approve, so the guard rejects it at build time. Duplicate prefixes across plugins are also rejected.
+- `plainText` receives a message that is not a command, but only when no input is pending: while `tg_await` waits for an answer, the pending flow consumes the text first.
+- A photo or document without a caption never reaches a plugin, because there is no text to dispatch. Put the command in the caption.
+
 ## Per-destination limits and daily cap
 
 - **Character limit (`maxChars`).** Each destination can have a limit for the final text (body, hashtags and credit). Without the field, Threads through Buffer uses 500 for compatibility. When the text is over the limit, the Curator receives the number and tries once; if it is still over, the draft becomes `needs_human` (see the card above). The text is never cut in the middle.
