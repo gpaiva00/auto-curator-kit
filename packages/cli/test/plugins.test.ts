@@ -9,6 +9,7 @@ import { fakeDraft } from "../src/commands/dryrun.js";
 import { bufferIo } from "../src/io.js";
 import { run } from "../src/main.js";
 import { resolveParts } from "../src/checks.js";
+import { runChecks } from "../src/commands/doctor.js";
 import { buildRuntime, uiConfig } from "../src/wire.js";
 import { cleanEnv, REPO_PROFILES, tmpDir } from "./helpers.js";
 
@@ -99,6 +100,44 @@ describe("validação na carga (seção 4)", () => {
       pj.destinations = [{ platform: "instagram" }];
     });
     expect(buildErr(() => loadProfile(dir, envOk()))).toMatch(/destinations\[0\]\.publisher: publicador obrigatório: use "manual", "buffer"/);
+  });
+
+  it("comando ou alias de plugin que colide com o kit para o buildRuntime, com o nome na mensagem", () => {
+    const dir = profileWith((pj) => {
+      oneSource(pj);
+      fakeDest(pj);
+    });
+    const plugins = {
+      sources: { "minha-fonte": fakeSource },
+      publishers: { fake: fakePublisher() },
+      commands: { projeto: { description: "Itens", aliases: ["scan"], handler: async () => undefined } },
+    };
+    let err: ConfigError | undefined;
+    try {
+      buildRuntime(dir, envOk(), { logger: silentLogger, plugins });
+    } catch (e) {
+      err = e as ConfigError;
+    }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(err?.code).toBe("CONFIG");
+    expect(err?.message).toContain('plugins.commands: o alias "scan" do comando "projeto" colide com o alias /scan do comando /ler');
+  });
+
+  it("o doctor mostra a colisão como ❌ antes do bot subir", async () => {
+    const dir = profileWith((pj) => {
+      oneSource(pj);
+      fakeDest(pj);
+    });
+    const checks = await runChecks(dir, envOk(), {
+      offline: true,
+      plugins: {
+        sources: { "minha-fonte": fakeSource },
+        publishers: { fake: fakePublisher() },
+        commands: { scan: { description: "Itens", handler: async () => undefined } },
+      },
+    });
+    const hit = checks.find((c) => c.level === "fail" && c.label === "Comandos");
+    expect(hit?.hint).toContain('o nome "scan" colide com o alias /scan do comando /ler');
   });
 
   it('plugin com id "manual" é rejeitado na carga, porque o id é reservado', () => {

@@ -52,10 +52,10 @@ describe("plugin commands", () => {
         description: "Peças que esperam decisão",
         args: "",
         aliases: ["pecas"],
-        callbackPrefix: "marca:",
+        callbackPrefix: "proj:",
         handler: async (ctx: any) => {
           seen.push(`cmd:${ctx.args}:${ctx.chatId}:${ctx.dataDir}`);
-          await ctx.replyWithKeyboard("Peças (0)", [[{ text: "Aprovar", callback_data: "marca:a:p1" }]]);
+          await ctx.replyWithKeyboard("Peças (0)", [[{ text: "Aprovar", callback_data: "proj:a:p1" }]]);
         },
         onCallback: async (ctx: any) => {
           seen.push(`cb:${ctx.data}:${ctx.messageId}`);
@@ -76,8 +76,8 @@ describe("plugin commands", () => {
     expect(p.seen).toHaveLength(2);
     await t.text("/ajuda");
     expect(t.sent().at(-1)).toContain("/fila — Peças que esperam decisão");
-    const kb = t.net.of("sendMessage").find((c) => c.body.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data === "marca:a:p1")!.body.reply_markup.inline_keyboard;
-    expect(kb[0][0].callback_data).toBe("marca:a:p1");
+    const kb = t.net.of("sendMessage").find((c) => c.body.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data === "proj:a:p1")!.body.reply_markup.inline_keyboard;
+    expect(kb[0][0].callback_data).toBe("proj:a:p1");
   });
 
   it("lets a plugin claim a plain text reply (edit awaiting input)", async () => {
@@ -112,10 +112,30 @@ describe("plugin commands", () => {
   it("routes the plugin callback prefix without touching the item actions", async () => {
     const p = plugin();
     const t = setup({ commands: p.commands });
-    await t.press("marca:a:p1", 1, 77);
-    expect(p.seen).toEqual(["cb:marca:a:p1:77"]);
+    await t.press("proj:a:p1", 1, 77);
+    expect(p.seen).toEqual(["cb:proj:a:p1:77"]);
     expect(t.sent().at(-1)).toBe("ok");
     expect(t.actions.log).toEqual([]);
+  });
+
+  it("dispatches a plugin command with a digit in the name (/v2)", async () => {
+    const seen: string[] = [];
+    const t = setup({
+      commands: {
+        v2: {
+          description: "Versão 2",
+          handler: async (ctx) => {
+            seen.push(ctx.args);
+            await ctx.reply("v2 ok");
+          },
+        },
+      },
+    });
+    await t.text("/v2 agora");
+    expect(t.sent().at(-1)).toBe("v2 ok");
+    expect(seen).toEqual(["agora"]);
+    await t.text("/ajuda");
+    expect(t.sent().at(-1)).toContain("/v2 — Versão 2");
   });
 });
 

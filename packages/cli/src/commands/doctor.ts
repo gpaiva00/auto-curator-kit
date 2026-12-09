@@ -114,8 +114,8 @@ export async function runChecks(profileDir: string, env: NodeJS.ProcessEnv, opts
 
   // configuração conferida contra fontes, publicadores e host do projeto (mesma regra do buildRuntime)
   const parts = resolveParts(bundle, env, { plugins: opts.plugins });
-  for (const i of parts.issues.filter((x) => x.kind === "profile" || x.kind === "source" || x.kind === "publisher" || x.kind === "host")) {
-    const label = i.kind === "profile" ? "Perfil" : i.kind === "source" ? "Fontes" : i.kind === "publisher" ? "Publicação" : "Mídia";
+  for (const i of parts.issues.filter((x) => x.kind === "profile" || x.kind === "source" || x.kind === "publisher" || x.kind === "host" || x.kind === "commands")) {
+    const label = i.kind === "profile" ? "Perfil" : i.kind === "source" ? "Fontes" : i.kind === "publisher" ? "Publicação" : i.kind === "host" ? "Mídia" : "Comandos";
     add(i.level === "error" ? "fail" : "warn", label, i.text);
   }
 

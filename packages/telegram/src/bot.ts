@@ -270,7 +270,7 @@ export class TelegramBot implements Notifier {
     // "/igual" is the answer to a pending "refazer", not a command
     if (awaiting?.startsWith("regen:") && /^\/igual(@\w+)?$/i.test(t)) return this.onAwaited(awaiting, "", chat);
 
-    const m = /^\/([A-Za-z_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/.exec(t);
+    const m = /^\/([a-z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(t);
     if (m) {
       if (awaiting) this.d.store.kvDel(KV_AWAIT); // any command cancels the pending input
       const plugin = this.pluginFor(m[1]!);
