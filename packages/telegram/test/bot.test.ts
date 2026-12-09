@@ -130,6 +130,24 @@ describe("plugin commands", () => {
     expect(t.sent().at(-1)).toContain("Não entendi");
   });
 
+  it("without mediaOnly, a photo without caption still falls back to notUnderstood", async () => {
+    const t = setup();
+    await t.bot.handleUpdate({ update_id: 6, message: { message_id: 12, chat: { id: 1 }, photo: [{ file_id: "F3", width: 100, height: 100 }] } });
+    expect(t.sent().at(-1)).toContain("Não entendi");
+  });
+
+  it("a photo with caption goes to onText and never reaches mediaOnly", async () => {
+    let called = false;
+    const t = setup({
+      mediaOnly: async () => {
+        called = true;
+        return true;
+      },
+    });
+    await t.bot.handleUpdate({ update_id: 7, message: { message_id: 13, chat: { id: 1 }, caption: "só uma legenda", photo: [{ file_id: "F4", width: 100, height: 100 }] } });
+    expect(called).toBe(false);
+  });
+
   it("routes the plugin callback prefix without touching the item actions", async () => {
     const p = plugin();
     const t = setup({ commands: p.commands });
