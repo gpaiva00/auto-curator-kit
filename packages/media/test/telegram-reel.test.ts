@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { item, setup } from "../../telegram/test/helpers.js";
-import { pluginsDoReel, type ReelPiloto } from "../pilot/telegram-reel.js";
+import { pluginsDoReel, type ContextoReel, type ReelPiloto } from "../pilot/telegram-reel.js";
 
 const ID = "reel-teste-1";
 
@@ -139,6 +139,63 @@ describe("plugin de Reels no bot do kit", () => {
     await t.press(`reel:d:${ID}`, 999);
     expect(t.net.calls).toHaveLength(0);
     expect(ler()[0]!.status).toBe("pendente");
+  });
+
+  it("defesa do plugin: handler e callback ignoram chat não autorizado sem responder", async () => {
+    const plugin = pluginsDoReel({ pasta }).commands.reel;
+    const respostas: string[] = [];
+    const ctx: ContextoReel = {
+      chatId: "999",
+      args: "",
+      env: { TELEGRAM_ALLOWED_CHAT_IDS: "1" },
+      dataDir: pasta,
+      api: {
+        sendVideo: async () => {
+          throw new Error("não deveria enviar vídeo");
+        },
+      },
+      reply: async (texto: string) => {
+        respostas.push(texto);
+        return { message_id: 1 };
+      },
+      replyWithKeyboard: async (_texto: string) => {
+        respostas.push("cartão");
+        return { message_id: 1 };
+      },
+    };
+    await plugin.handler(ctx);
+    let editou = false;
+    await plugin.onCallback!({
+      ...ctx,
+      data: `reel:a:${ID}`,
+      editKeyboard: async () => {
+        editou = true;
+      },
+    });
+    expect(respostas).toEqual([]);
+    expect(editou).toBe(false);
+    expect(ler()[0]!.status).toBe("pendente");
+  });
+
+  it("recusa mp4 com caminho absoluto ou com '..' fora da pasta dos Reels", async () => {
+    for (const mp4 of ["/etc/hosts", "../fora.mp4"]) {
+      gravar([reel({ mp4 })]);
+      const t = bot();
+      await t.text("/reel");
+      expect(t.net.of("sendVideo")).toHaveLength(0);
+      expect(t.sent().some((s) => s.includes("caminho fora da pasta dos Reels"))).toBe(true);
+    }
+  });
+
+  it("recusa legenda com caminho absoluto ou com '..' e não aprova", async () => {
+    for (const legenda of ["/etc/hosts", "../segredo.txt"]) {
+      gravar([reel({ legenda })]);
+      const t = bot();
+      await t.press(`reel:a:${ID}`);
+      expect(ler()[0]!.status).toBe("pendente");
+      expect(t.sent().some((s) => s.includes("caminho fora da pasta dos Reels"))).toBe(true);
+      expect(t.sent().some((s) => s.includes("localhost"))).toBe(false);
+    }
   });
 
   it("checagem do gancho reprovada não envia prévia e devolve a pauta para reescrita", async () => {

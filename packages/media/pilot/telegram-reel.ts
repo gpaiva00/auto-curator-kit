@@ -108,6 +108,17 @@ export function tecladoDoReel(id: string): BotaoReel[][] {
   ]];
 }
 
+/** Resolve mp4/legenda só dentro da pasta do manifesto; recusa caminho absoluto e '..'. */
+export function caminhoNaPasta(pasta: string, relativo: string): string {
+  const base = path.resolve(pasta);
+  const alvo = path.resolve(base, relativo);
+  const rel = path.relative(base, alvo);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`caminho fora da pasta dos Reels: ${relativo}`);
+  }
+  return alvo;
+}
+
 async function lerManifesto(pasta: string): Promise<ReelPiloto[]> {
   const bruto = await readFile(path.join(pasta, MANIFESTO_REEL), "utf8");
   const dados: unknown = JSON.parse(bruto);
@@ -133,7 +144,7 @@ export function pluginsDoReel(opcoes: OpcoesReel = {}) {
         args: "[id]",
         callbackPrefix: PREFIXO_REEL,
         handler: async (ctx: ContextoReel): Promise<void> => {
-          if (!chatAutorizado(ctx)) return void (await ctx.reply("Chat não autorizado."));
+          if (!chatAutorizado(ctx)) return;
           const pasta = pastaDosReels(ctx, opcoes);
           let reels: ReelPiloto[];
           try {
@@ -153,7 +164,13 @@ export function pluginsDoReel(opcoes: OpcoesReel = {}) {
               await ctx.reply(`REEL ${r.id} voltou para reescrita: a checagem do gancho falhou.\n- ${checagem.problemas.join("\n- ")}`);
               continue;
             }
-            const mp4 = path.resolve(pasta, String(r.mp4));
+            let mp4: string;
+            try {
+              mp4 = caminhoNaPasta(pasta, String(r.mp4));
+            } catch (e) {
+              await ctx.reply(`REEL ${r.id}: ${erroTexto(e)}`);
+              continue;
+            }
             if (!existsSync(mp4)) {
               await ctx.reply(`REEL ${r.id}: MP4 não encontrado em ${mp4}`);
               continue;
@@ -185,6 +202,14 @@ export function pluginsDoReel(opcoes: OpcoesReel = {}) {
             await ctx.editKeyboard([]);
             return void (await ctx.reply(`REEL ${id} já foi ${rotuloStatus(status)}.`));
           }
+          let mp4: string;
+          let legendaCaminho: string | undefined;
+          try {
+            mp4 = caminhoNaPasta(pasta, String(r.mp4));
+            if (r.legenda) legendaCaminho = caminhoNaPasta(pasta, String(r.legenda));
+          } catch (e) {
+            return void (await ctx.reply(`REEL ${id}: ${erroTexto(e)}`));
+          }
           r.status = acao === "a" ? "aprovado" : "descartado";
           r.decididoEm = new Date().toISOString();
           try {
@@ -194,11 +219,10 @@ export function pluginsDoReel(opcoes: OpcoesReel = {}) {
           }
           await ctx.editKeyboard([]);
           if (acao === "d") return void (await ctx.reply(`REEL ${id} descartado. Nada foi publicado.`));
-          const mp4 = path.resolve(pasta, String(r.mp4));
           let legenda = "";
-          if (r.legenda) {
+          if (legendaCaminho) {
             try {
-              legenda = (await readFile(path.resolve(pasta, String(r.legenda)), "utf8")).trim();
+              legenda = (await readFile(legendaCaminho, "utf8")).trim();
             } catch {
               // legenda é opcional na prévia
             }

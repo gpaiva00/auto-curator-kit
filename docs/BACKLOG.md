@@ -15,3 +15,32 @@
 **Onde no código:** `packages/publishers/src/media-hosts.ts` (interface `MediaHost` em `packages/contracts/src/ports.ts`).
 
 **Estado:** não iniciado.
+
+## Reels: perda de escrita no reels.json com edições concorrentes
+
+**Origem:** revisão de segurança do commit 8c0b062 (achado 3, LOW).
+
+**Problema:** o plugin do Telegram lê o `reels.json`, altera o status de um Reel e grava num `.tmp` de nome fixo. Duas edições simultâneas (Aprovar e Descartar em Reels diferentes) podem perder uma das gravações.
+
+**Pedido:**
+- Serializar as escritas do `reels.json` (fila por pasta ou lock de arquivo).
+- Usar nome único de `.tmp` por escrita para evitar corrida no rename.
+- Cobrir com teste de duas edições concorrentes.
+
+**Onde no código:** `packages/media/pilot/telegram-reel.ts` (`lerManifesto`, `gravarManifesto`).
+
+**Estado:** não iniciado.
+
+## Kit: reserva de prefixo de callback entre plugins
+
+**Origem:** revisão de segurança do commit 8c0b062 (achado 4, LOW).
+
+**Problema:** o roteamento de callback usa `startsWith` e fica com o primeiro plugin que casa. Um prefixo futuro como `reel:extra:` cairia no plugin dono de `reel:`, não no dono do prefixo mais longo.
+
+**Pedido:**
+- Validar na carga que nenhum `callbackPrefix` é prefixo de outro, ou escolher o match mais longo.
+- Cobrir com teste de prefixos sobrepostos.
+
+**Onde no código:** `packages/telegram/src/bot.ts` (`pluginCallbackFor`) e `packages/telegram/src/commands.ts` (`validatePluginCommands`).
+
+**Estado:** não iniciado.
